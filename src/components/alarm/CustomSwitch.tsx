@@ -9,11 +9,11 @@ interface CustomSwitchProps {
 
 export default function CustomSwitch({ value, onValueChange, disabled }: CustomSwitchProps) {
   const isDark = useColorScheme() === 'dark';
-  const translateX = useRef(new Animated.Value(value ? 30 : 2)).current;
+  const translateX = useRef(new Animated.Value(value ? 25 : 2)).current;
 
   useEffect(() => {
     Animated.spring(translateX, {
-      toValue: value ? 30 : 2,
+      toValue: value ? 25 : 2,
       useNativeDriver: true,
       bounciness: 2,
     }).start();
@@ -34,6 +34,6 @@ export default function CustomSwitch({ value, onValueChange, disabled }: CustomS
 }
 
 const styles = StyleSheet.create({
-  track: { width: 60, height: 32, borderRadius: 16, justifyContent: 'center' },
-  thumb: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#FFF', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.2, shadowRadius: 2, elevation: 2 },
+  track: { width: 51, height: 27, borderRadius: 13.5, justifyContent: 'center' },
+  thumb: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#FFF', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.2, shadowRadius: 2, elevation: 2 },
 });
