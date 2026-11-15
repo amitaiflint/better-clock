@@ -1,32 +1,51 @@
-import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useRef, useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
+  View,
+  Text,
+  StyleSheet,
+  Modal,
+  TextInput,
+  Pressable,
+  TouchableWithoutFeedback,
+  Keyboard,
+  Platform,
+  PanResponder,
   Animated,
   Dimensions,
-  Keyboard,
-  Modal,
-  PanResponder,
-  Platform,
-  Pressable,
   ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableWithoutFeedback,
-  useColorScheme,
-  View,
 } from 'react-native';
-import { currentLang, t, tArray, uses24HourClock } from '../../constants/translations';
-import CustomSwitch from './CustomSwitch';
+import { Ionicons } from '@expo/vector-icons';
+import { t, tArray, isRTL, uses24HourClock } from '../../constants/translations';
+import { useAppTheme } from '../../constants/appTheme';
+import { AlarmData, formatClock, formatDuration } from '../../utils/alarmFormat';
 import WheelPicker from './WheelPicker';
+import CustomSwitch from './CustomSwitch';
 
-const SCREEN_WIDTH = Dimensions.get('window').width;
-const SCREEN_HEIGHT = Dimensions.get('window').height;
+// מידות המסך נבדקות פעם אחת בפתיחת האפליקציה
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+// מקדם התאמה לגובה המסך: מ-780dp ומעלה הכל בגודל המלא, ובמסכים נמוכים יותר הכל מתכווץ בהתאם (עד 0.78)
+const VS = Math.min(1, Math.max(0.78, SCREEN_HEIGHT / 780));
+const vs = (n: number) => Math.round(n * VS);
+// רוחב המודאל: במסכים רחבים (טאבלט) הוא נעצר ב-600 ונמצא במרכז
+const MODAL_WIDTH = Math.min(SCREEN_WIDTH, 600);
+const MODAL_OFFSET_X = (SCREEN_WIDTH - MODAL_WIDTH) / 2;
+// גודל עיגולי הימים: לפי הרוחב (7 עמודות) ולפי הגובה
+const DAY_SIZE = Math.max(30, Math.min(vs(40), Math.floor((MODAL_WIDTH - 40) / 7 - 4)));
+// כיוון הפריסה של המסך לפי שפת האפליקציה (כל הרכיבים יורשים אותו)
+const LAYOUT_DIR = isRTL ? 'rtl' : 'ltr';
+
+// הצלצולים נשמרים לפי מזהה (ולא לפי הטקסט המתורגם), כדי שהבחירה לא תישבר כשהשפה משתנה
+const RINGTONES = [
+  { id: 'radar', labelKey: 'defaultRingtone' },
+  { id: 'waves', labelKey: 'wavesRingtone' },
+  { id: 'classic', labelKey: 'classicRingtone' },
+  { id: 'spotify', labelKey: 'spotifyRingtone' },
+] as const;
 
 interface AddAlarmModalProps {
   visible: boolean;
   onClose: () => void;
-  onSave: (alarmData: any) => void;
+  onSave: (alarmData: AlarmData) => void;
   globalGroups: string[];
 }
 
@@ -49,14 +68,6 @@ function useAmPm(initial: boolean) {
   return { isAm, isAmRef, set, flipOnCross };
 }
 
-// 5400 -> "1h 30m"
-const formatDuration = (totalSec: number) => {
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const sec = totalSec % 60;
-  return `${h ? h + 'h ' : ''}${m ? m + 'm ' : ''}${sec ? sec + 's' : ''}`.trim();
-};
-
 interface CalendarDayProps {
   dayNum: number;
   isSel: boolean;
@@ -64,13 +75,14 @@ interface CalendarDayProps {
   accentColor: string;
   textColor: string;
   gapColor: string;
+  disabled: boolean;
   onPress: () => void;
 }
 
 // יום בודד בלוח השנה. היום הנוכחי = טבעת, תאריך נבחר = עיגול מלא (ושניהם יחד = עיגול מלא בתוך טבעת).
 // הכל בנוי מעיגולים מלאים בגודל קבוע (בלי borderWidth) ועם collapsable={false},
 // והקומפוננטה מקבלת key שמשתנה עם המצב - כך אין עדכון של View קיים והעיגולים תמיד נשארים עגולים.
-function CalendarDay({ dayNum, isSel, isToday, accentColor, textColor, gapColor, onPress }: CalendarDayProps) {
+function CalendarDay({ dayNum, isSel, isToday, accentColor, textColor, gapColor, disabled, onPress }: CalendarDayProps) {
   const disc = (
     <View collapsable={false} style={[styles.calDayDisc, isSel && { backgroundColor: accentColor }]}>
       <Text style={{ color: isSel ? '#FFF' : isToday ? accentColor : textColor, fontWeight: isSel || isToday ? 'bold' : 'normal', fontSize: 16 }}>
@@ -80,7 +92,7 @@ function CalendarDay({ dayNum, isSel, isToday, accentColor, textColor, gapColor,
   );
 
   return (
-    <Pressable style={styles.calCell} onPress={onPress}>
+    <Pressable style={[styles.calCell, disabled && { opacity: 0.3 }]} disabled={disabled} onPress={onPress}>
       {isToday ? (
         <View collapsable={false} style={[styles.calTodayOuter, { backgroundColor: accentColor }]}>
           <View collapsable={false} style={[styles.calTodayInner, { backgroundColor: gapColor }]}>
@@ -93,29 +105,34 @@ function CalendarDay({ dayNum, isSel, isToday, accentColor, textColor, gapColor,
 }
 
 export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }: AddAlarmModalProps) {
-  const isDark = useColorScheme() === 'dark';
-  const isRTL = currentLang === 'he';
+  const { isDark, colors } = useAppTheme();
   const is24Hour = uses24HourClock;
-  
-  const cardBg = isDark ? '#121212' : '#F2F2F7';
-  const sectionBg = isDark ? '#1C1C1E' : '#FFFFFF';
-  const disabledBg = isDark ? '#151517' : '#E8E8ED';
-  const textColor = isDark ? '#FFFFFF' : '#000000';
-  const subTextColor = isDark ? '#8E8E93' : '#8E8E93';
-  const accentColor = '#007AFF';
-  const dividerColor = isDark ? '#333' : '#E5E5EA';
+
+  const cardBg = colors.sheet;
+  const sectionBg = colors.surface;
+  const disabledBg = colors.surfaceDisabled;
+  const textColor = colors.text;
+  const subTextColor = colors.textSecondary;
+  const accentColor = colors.accent;
+  const dividerColor = colors.divider;
   // גוון עדין להודעות שגיאה (במקום אדום חזק)
-  const softErrorColor = isDark ? '#E8928A' : '#C4605A';
+  const softErrorColor = colors.dangerSoft;
 
   const daysArray = tArray('days');
   const fullDaysArray = tArray('fullDays');
-  const defaultRingtones = [t('defaultRingtone'), t('wavesRingtone'), t('classicRingtone'), t('spotifyRingtone')];
+  const ringtoneLabel = (id: string): string => {
+    const r = RINGTONES.find(x => x.id === id);
+    return r ? t(r.labelKey) : id;
+  };
 
   const [hour, setHour] = useState(new Date().getHours());
   const [minute, setMinute] = useState(0);
   const [minuteStep, setMinuteStep] = useState<5 | 1>(5);
   const mainAm = useAmPm(hour < 12);
   const isAm = mainAm.isAm;
+
+  // הרגע שבו נפתח מסך הוספת ההתראה (בדקות מחצות). "מחר" נקבע ביחס אליו, כדי ששעת ההתחלה לא תהפוך למחר אחרי דקה
+  const [intervalRefMinutes, setIntervalRefMinutes] = useState<number | null>(null);
 
   // בכל פתיחה של המודאל הבורר הראשי מתחיל מהשעה הנוכחית, מעוגלת כלפי מעלה לכפולה של 5 דקות.
   // כלפי מעלה (ולא לקרוב ביותר) כדי שהשעה לא תהיה קודם לעכשיו, אחרת היא הייתה מסומנת "מחר" בחזרה לפי שעה.
@@ -132,6 +149,8 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
       setMinute(m);
       setMinuteStep(5);
       mainAm.set(h < 12);
+      // "מחר" בחזרה לפי שעה נקבע ביחס לרגע הזה
+      setIntervalRefMinutes(n.getHours() * 60 + n.getMinutes());
     }
   }
 
@@ -148,8 +167,6 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
 
   const [intervalModalVisible, setIntervalModalVisible] = useState(false);
   const [isIntervalActive, setIsIntervalActive] = useState(false);
-  // הרגע שבו נפתח הפופאפ (בדקות מחצות). "מחר" נקבע ביחס אליו, כדי ששעת ההתחלה לא תהפוך למחר אחרי דקה
-  const [intervalRefMinutes, setIntervalRefMinutes] = useState<number | null>(null);
   
   const [intStartH, setIntStartH] = useState(8);
   const [intStartM, setIntStartM] = useState(0);
@@ -173,7 +190,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [isOneTime, setIsOneTime] = useState(false);
   const [isVibrate, setIsVibrate] = useState(true);
-  const [ringtone, setRingtone] = useState(defaultRingtones[0]);
+  const [ringtone, setRingtone] = useState<string>(RINGTONES[0].id);
   const [repeatDays, setRepeatDays] = useState<number[]>([0, 1, 2, 3, 4]);
   const [localGroups, setLocalGroups] = useState<string[]>([]);
   const [groupModalVisible, setGroupModalVisible] = useState(false);
@@ -186,8 +203,10 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
 
   const panY = useRef(new Animated.Value(0)).current;
   const repeatDaysRef = useRef(repeatDays);
-  const swipeModeRef = useRef<'select' | 'deselect' | null>(null);
   const lastIndexRef = useRef<number | null>(null);
+  const swipeStartRef = useRef<number | null>(null);
+  const swipeInitialDaysRef = useRef<number[]>([]);
+  const swipeMovedRef = useRef(false);
 
   const hours24Data = Array.from({ length: 24 }, (_, i) => i);
   const hours12Data = Array.from({ length: 12 }, (_, i) => i === 0 ? 12 : i);
@@ -221,8 +240,8 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
     if (currentStep === 5) {
       setStep(1);
     } else {
-      let rounded = Math.round(currentValue / 5) * 5;
-      if (rounded === 60) rounded = 0;
+      // 58 הופך ל-55 (ולא ל-00 של אותה שעה, שזה קפיצה של כמעט שעה אחורה)
+      const rounded = Math.min(55, Math.round(currentValue / 5) * 5);
       setValue(rounded);
       setStep(5);
     }
@@ -251,15 +270,59 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
     return h24 % 12 === 0 ? 12 : h24 % 12;
   };
 
+  // טיוטה של לוח השנה: ביטול מחזיר את מה שהיה לפני הפתיחה (ולא מכבה תאריך שכבר אושר)
+  const dateDraftRef = useRef<{ sel: Date; month: number; year: number } | null>(null);
+  const openDateModal = () => {
+    dateDraftRef.current = { sel: selDate, month: calMonth, year: calYear };
+    setDateModalVisible(true);
+  };
+  const cancelDateModal = () => {
+    const d = dateDraftRef.current;
+    if (d) { setSelDate(d.sel); setCalMonth(d.month); setCalYear(d.year); }
+    setDateModalVisible(false);
+  };
+
+  // בורר התאריך המדויק: מוודאים שהיום/החודש/השנה תמיד תקינים (למשל 31 בפברואר)
+  const openFullDatePicker = () => {
+    const thisYear = new Date().getFullYear();
+    const y = Math.min(Math.max(calYear, thisYear), thisYear + 9);
+    setPickerYear(y);
+    setPickerMonth(calMonth + 1);
+    setPickerDay(Math.min(selDate.getDate(), new Date(y, calMonth + 1, 0).getDate()));
+    setFullDateModalVisible(true);
+  };
+  const onPickerMonthChange = (m: number) => {
+    setPickerMonth(m);
+    setPickerDay(d => Math.min(d, new Date(pickerYear, m, 0).getDate()));
+  };
+  const onPickerYearChange = (y: number) => {
+    setPickerYear(y);
+    setPickerDay(d => Math.min(d, new Date(y, pickerMonth, 0).getDate()));
+  };
+
+  // טיוטה של חזרה לפי שעה: ביטול מחזיר את הערכים שהיו לפני הפתיחה
+  const intervalDraftRef = useRef<any>(null);
+  const cancelIntervalModal = () => {
+    const d = intervalDraftRef.current;
+    if (d) {
+      setIntStartH(d.intStartH); setIntStartM(d.intStartM); setIntStartMStep(d.intStartMStep);
+      setIntEndH(d.intEndH); setIntEndM(d.intEndM); setIntEndMStep(d.intEndMStep);
+      setIntStepH(d.intStepH); setIntStepM(d.intStepM); setIntStepMStep(d.intStepMStep);
+      setIntStepS(d.intStepS); setIntStepSStep(d.intStepSStep);
+    }
+    setIntervalModalVisible(false);
+  };
+
+  const closeNewGroup = () => { setNewGroupName(''); setNewGroupModalVisible(false); };
+
   const openIntervalModal = () => {
-    const n = new Date();
+    intervalDraftRef.current = { intStartH, intStartM, intStartMStep, intEndH, intEndM, intEndMStep, intStepH, intStepM, intStepMStep, intStepS, intStepSStep };
     // ההתחלה תמיד לפי הבורר הראשי
     const sH = hour;
     const sM = minute;
     // חזרה חדשה: הסיום שעה אחרי ההתחלה. עריכה של חזרה קיימת: ממשיכים מהסיום שנבחר
     const eH = isIntervalActive ? intEndH : (sH + 1) % 24;
     const eM = isIntervalActive ? intEndM : sM;
-    setIntervalRefMinutes(n.getHours() * 60 + n.getMinutes());
     setIntStartH(sH); setIntStartM(sM);
     setIntEndH(eH); setIntEndM(eM);
     // גלגל של קפיצות 5 דקות לא יכול להציג דקה כמו 17, אז עוברים לקפיצות של דקה
@@ -314,8 +377,8 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
   };
 
   const resetAndClose = () => {
-    setHour(8); setMinute(0); setMinuteStep(5); setLabel(''); setSelectedGroup(null);
-    setIsOneTime(false); setIsVibrate(true); setRingtone(defaultRingtones[0]);
+    setHour(8); setMinute(0); setMinuteStep(5); setLabel(''); setSelectedGroup(null); setNewGroupName('');
+    setIsOneTime(false); setIsVibrate(true); setRingtone(RINGTONES[0].id);
     setRepeatDays([0, 1, 2, 3, 4]); 
     setIsIntervalActive(false); setIsDateActive(false);
     mainAm.set(true);
@@ -328,7 +391,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
       onMoveShouldSetPanResponder: (_, gestureState) => gestureState.dy > 10 && Math.abs(gestureState.dx) < 20,
       onPanResponderMove: (_, gestureState) => { if (gestureState.dy > 0) panY.setValue(gestureState.dy); },
       onPanResponderRelease: (_, gestureState) => {
-        if (gestureState.dy > 120) Animated.timing(panY, { toValue: 800, duration: 250, useNativeDriver: true }).start(() => resetAndClose());
+        if (gestureState.dy > 120) Animated.timing(panY, { toValue: SCREEN_HEIGHT, duration: 250, useNativeDriver: true }).start(() => resetAndClose());
         else Animated.spring(panY, { toValue: 0, useNativeDriver: true }).start();
       },
     })
@@ -346,43 +409,67 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
       onMoveShouldSetPanResponderCapture: () => !hasDeadlineRef.current,
       onPanResponderGrant: (e) => {
         if (hasDeadlineRef.current) return;
-        const dayIdx = getDayIndexFromX(e.nativeEvent.pageX);
-        if (dayIdx !== null) {
-          swipeModeRef.current = repeatDaysRef.current.includes(dayIdx) ? 'deselect' : 'select';
-          lastIndexRef.current = dayIdx;
-          applyDayChange(dayIdx, swipeModeRef.current);
-        }
+        // שומרים את המצב ההתחלתי. בזמן ההחלקה הבחירה תמיד מחושבת מחדש ממנו לפי המקום הנוכחי של האצבע,
+        // ולכן חזרה אחורה מסירה את מה שנבחר (בלי להרים את היד)
+        swipeStartRef.current = getDayIndexFromX(e.nativeEvent.pageX);
+        swipeInitialDaysRef.current = [...repeatDaysRef.current];
+        swipeMovedRef.current = false;
+        lastIndexRef.current = swipeStartRef.current;
       },
       onPanResponderMove: (e) => {
         if (hasDeadlineRef.current) return;
+        const start = swipeStartRef.current;
         const currIdx = getDayIndexFromX(e.nativeEvent.pageX);
-        if (currIdx !== null && lastIndexRef.current !== null && swipeModeRef.current !== null) {
-          const start = lastIndexRef.current;
-          if (start !== currIdx) {
-            const step = currIdx > start ? 1 : -1;
-            let currentDays = [...repeatDaysRef.current];
-            let changed = false;
-            for (let i = start; i !== currIdx + step; i += step) {
-              if (swipeModeRef.current === 'select' && !currentDays.includes(i)) { currentDays.push(i); changed = true; } 
-              else if (swipeModeRef.current === 'deselect' && currentDays.includes(i)) { currentDays = currentDays.filter(d => d !== i); changed = true; }
-            }
-            if (changed) { currentDays.sort(); setRepeatDays(currentDays); }
-            lastIndexRef.current = currIdx;
-          }
+        if (start === null || currIdx === null || currIdx === lastIndexRef.current) return;
+        lastIndexRef.current = currIdx;
+        swipeMovedRef.current = true;
+
+        const lo = Math.min(start, currIdx);
+        const hi = Math.max(start, currIdx);
+        let days = [...swipeInitialDaysRef.current];
+        if (currIdx > start) {
+          // לכיוון שבת (האינדקס עולה): בוחרים את כל הימים מההתחלה עד האצבע
+          for (let i = lo; i <= hi; i++) if (!days.includes(i)) days.push(i);
+        } else if (currIdx < start) {
+          // לכיוון ראשון: מסירים את כל הימים מההתחלה עד האצבע
+          days = days.filter(d => d < lo || d > hi);
+        }
+        // (אם האצבע חזרה ליום ההתחלה, הכל חוזר למצב המקורי)
+        // האינדקס הוא היום עצמו ולא צד המסך, ולכן זה נכון בכל שפה (בעברית ראשון בימין, באנגלית בשמאל)
+        days.sort();
+        if (days.join(',') !== repeatDaysRef.current.join(',')) {
+          repeatDaysRef.current = days;
+          setRepeatDays(days);
         }
       },
-      onPanResponderRelease: () => { swipeModeRef.current = null; lastIndexRef.current = null; },
+      onPanResponderRelease: () => {
+        // לחיצה (בלי לעבור ליום אחר) מחליפה את היום
+        const start = swipeStartRef.current;
+        if (start !== null && !swipeMovedRef.current && !hasDeadlineRef.current) {
+          applyDayChange(start, repeatDaysRef.current.includes(start) ? 'deselect' : 'select');
+        }
+        swipeStartRef.current = null; swipeMovedRef.current = false; lastIndexRef.current = null;
+      },
+      onPanResponderTerminate: () => {
+        // אם המחווה בוטלה באמצע, חוזרים למצב שהיה לפני ההחלקה
+        if (swipeMovedRef.current && swipeStartRef.current !== null) {
+          repeatDaysRef.current = [...swipeInitialDaysRef.current];
+          setRepeatDays([...swipeInitialDaysRef.current]);
+        }
+        swipeStartRef.current = null; swipeMovedRef.current = false; lastIndexRef.current = null;
+      },
     })
   ).current;
 
   const getDayIndexFromX = (pageX: number): number | null => {
     const padding = 20;
-    const dayWidth = (SCREEN_WIDTH - padding * 2) / 7;
-    const relativeX = pageX - padding;
-    if (relativeX < 0 || relativeX > SCREEN_WIDTH - padding * 2) return null;
-    let indexFromLeft = Math.floor(relativeX / dayWidth);
-    indexFromLeft = Math.max(0, Math.min(6, indexFromLeft));
-    return 6 - indexFromLeft;
+    const contentW = MODAL_WIDTH - padding * 2;
+    const relativeX = pageX - MODAL_OFFSET_X - padding;
+    if (relativeX < 0 || relativeX > contentW) return null;
+    const dayWidth = contentW / 7;
+    const indexFromLeft = Math.max(0, Math.min(6, Math.floor(relativeX / dayWidth)));
+    // בעברית ראשון בצד ימין, באנגלית בצד שמאל
+    return isRTL ? 6 - indexFromLeft : indexFromLeft;
   };
 
   const applyDayChange = (dayIdx: number, mode: 'select' | 'deselect') => {
@@ -395,40 +482,39 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
 
   const pad = (num: number) => num.toString().padStart(2, '0');
 
-  const handleSave = () => {
-    let timeStr = "";
-    if (isDateActive) {
-      timeStr = `${pad(selDate.getDate())}/${pad(selDate.getMonth()+1)}/${selDate.getFullYear()} ${hour.toString().padStart(2,'0')}:${minute.toString().padStart(2,'0')}`;
-    } else if (isIntervalActive) {
-      timeStr = `${intStartH.toString().padStart(2,'0')}:${intStartM.toString().padStart(2,'0')} - ${intEndH.toString().padStart(2,'0')}:${intEndM.toString().padStart(2,'0')} (${intStepH}h ${intStepM}m)`;
-    } else {
-      timeStr = `${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}`;
-    }
-    
-    onSave({
-      time: timeStr,
-      label: label.trim() || t('alarm'),
-      repeatDays: isDateActive ? [] : repeatDays,
-      group: selectedGroup || undefined,
-      isOneTime: (repeatDays.length === 0 && !isIntervalActive && !isDateActive) ? isOneTime : false,
-      isVibrate,
-      ringtone
-    });
-    resetAndClose();
-  };
-  
-  // שעה לפי הגדרת השעון בטלפון: 24 שעות (08:00) או 12 שעות עם AM/PM (8:00 AM)
-  const formatClock = (h: number, m: number) => {
-    if (is24Hour) return `${pad(h)}:${pad(m)}`;
-    const h12 = h % 12 === 0 ? 12 : h % 12;
-    return `${h12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`;
-  };
+  // בחזרה לפי שעה, שעת ההתחלה היא תמיד השעה בבורר הראשי (רק כשהחלון של החזרה פתוח עורכים טיוטה)
+  const startH = intervalModalVisible ? intStartH : hour;
+  const startM = intervalModalVisible ? intStartM : minute;
+
+  const now = new Date();
+  const currH = now.getHours();
+  const currM = now.getMinutes();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  // המדידה היא מרגע פתיחת המסך ועד 23:59 קדימה: שעה שכבר עברה היום מתייחסת למחר
+  const nowMinutes = intervalRefMinutes ?? (currH * 60 + currM);
+  const isStartTomorrow = startH * 60 + startM < nowMinutes;
+  const isEndTomorrow = intEndH * 60 + intEndM < nowMinutes;
+
+  // בדיקת תקינות לחזרה לפי שעה
+  const intervalSec = intStepH * 3600 + intStepM * 60 + intStepS;
+  const startSec = startH * 3600 + startM * 60 + (isStartTomorrow ? 86400 : 0);
+  const endSec = intEndH * 3600 + intEndM * 60 + (isEndTomorrow ? 86400 : 0);
+  const rangeSec = endSec - startSec;
+  let intervalError: string | null = null;
+  if (intervalSec === 0) intervalError = t('intervalZeroError');
+  else if (rangeSec <= 0) intervalError = t('intervalEndBeforeStartError');
+  else if (intervalSec > rangeSec) intervalError = t('intervalTooLongError').replace('{range}', formatDuration(rangeSec));
+  const isIntervalInvalid = intervalError !== null;
+  // אחרי שחזרה לפי שעה אושרה, שינוי השעה בבורר הראשי יכול להפוך אותה ללא תקינה, ואז אי אפשר לשמור
+  const hasInvalidStart = isIntervalActive && isIntervalInvalid;
+
+  const isInfiniteRecurring = repeatDays.length > 0 && !hasDeadline;
 
   const buildIntervalText = () => {
-    const intStr = formatDuration(intStepH * 3600 + intStepM * 60 + intStepS);
+    const intStr = formatDuration(intervalSec);
     return t('intervalDesc')
       .replace('{interval}', intStr)
-      .replace('{start}', formatClock(intStartH, intStartM))
+      .replace('{start}', formatClock(startH, startM))
       .replace('{end}', formatClock(intEndH, intEndM));
   };
 
@@ -437,29 +523,27 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
     const dayName = fullDaysArray[selDate.getDay()];
     statusText = `${dayName}, ${pad(selDate.getDate())}/${pad(selDate.getMonth()+1)}/${selDate.getFullYear()}`;
   } else if (isIntervalActive) {
-    statusText = buildIntervalText();
+    statusText = hasInvalidStart ? t('invalidStartTime') : buildIntervalText();
   }
 
-  const isInfiniteRecurring = repeatDays.length > 0 && !hasDeadline;
-  
-  const now = new Date();
-  const currH = now.getHours();
-  const currM = now.getMinutes();
-  // המדידה היא מרגע פתיחת הפופאפ ועד 23:59 קדימה: שעה שכבר עברה היום מתייחסת למחר
-  const nowMinutes = intervalRefMinutes ?? (currH * 60 + currM);
-  const isStartTomorrow = intStartH * 60 + intStartM < nowMinutes;
-  const isEndTomorrow = intEndH * 60 + intEndM < nowMinutes;
-
-  // בדיקת תקינות לחזרה לפי שעה
-  const intervalSec = intStepH * 3600 + intStepM * 60 + intStepS;
-  const startSec = intStartH * 3600 + intStartM * 60 + (isStartTomorrow ? 86400 : 0);
-  const endSec = intEndH * 3600 + intEndM * 60 + (isEndTomorrow ? 86400 : 0);
-  const rangeSec = endSec - startSec;
-  let intervalError: string | null = null;
-  if (intervalSec === 0) intervalError = t('intervalZeroError');
-  else if (rangeSec <= 0) intervalError = t('intervalEndBeforeStartError');
-  else if (intervalSec > rangeSec) intervalError = t('intervalTooLongError').replace('{range}', formatDuration(rangeSec));
-  const isIntervalInvalid = intervalError !== null;
+  const handleSave = () => {
+    if (hasInvalidStart) return;
+    const data: AlarmData = {
+      hour,
+      minute,
+      label: label.trim() || t('alarm'),
+      repeatDays: hasDeadline ? [] : repeatDays,
+      group: selectedGroup || undefined,
+      // "מחק אחרי הפעלה" רלוונטי לכל התראה שלא חוזרת כל שבוע (גם תאריך מסוים וגם חזרה לפי שעה)
+      isOneTime: isInfiniteRecurring ? false : isOneTime,
+      isVibrate,
+      ringtone,
+      date: isDateActive ? { year: selDate.getFullYear(), month: selDate.getMonth() + 1, day: selDate.getDate() } : undefined,
+      interval: isIntervalActive ? { endHour: intEndH, endMinute: intEndM, stepSeconds: intervalSec } : undefined,
+    };
+    onSave(data);
+    resetAndClose();
+  };
 
   const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
   const firstDayIndex = new Date(calYear, calMonth, 1).getDay();
@@ -470,7 +554,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
 
   // בורר AM/PM קומפקטי (מתחת לגלגלים) עם אזור לחיצה גדול יותר
   const renderAmPmSegment = (isAmValue: boolean, onChange: (toAm: boolean) => void) => (
-    <View style={[styles.amPmSegment, { borderColor: isDark ? '#3A3A3C' : '#D1D1D6' }]}>
+    <View style={[styles.amPmSegment, { borderColor: colors.segmentBorder }]}>
       <Pressable onPress={() => onChange(true)} hitSlop={{ top: 6, bottom: 6 }} style={[styles.amPmSegmentBtn, isAmValue && styles.amPmSegmentBtnActive]}>
         <Text style={[styles.amPmSegmentText, isAmValue && styles.amPmSegmentTextActive]}>AM</Text>
       </Pressable>
@@ -481,7 +565,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
   );
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={resetAndClose} transparent={true}>
+    <Modal supportedOrientations={['portrait']} visible={visible} animationType="slide" onRequestClose={resetAndClose} transparent={true}>
       {/* המקלדת תפתח מעל המסך (Overlay) בלי לשנות את הפריסה:
           באנדרואיד החלון של ה-Modal מצטמצם כשהמקלדת נפתחת, אז אנחנו מקבעים את הגובה המלא שנמדד כשהמקלדת סגורה */}
       <View
@@ -495,7 +579,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
           <Animated.View
             style={[
               styles.modalContainer,
-              { backgroundColor: cardBg, transform: [{ translateY: panY }] },
+              { backgroundColor: cardBg, direction: LAYOUT_DIR, transform: [{ translateY: panY }] },
               modalRootHeight > 0 && { flex: 0, height: modalRootHeight - (Platform.OS === 'ios' ? 0 : 20) },
             ]}
           >
@@ -505,21 +589,21 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               <View style={styles.header}>
                 <Pressable onPress={resetAndClose} hitSlop={15}><Text style={{ color: accentColor, fontSize: 18 }}>{t('cancel')}</Text></Pressable>
                 <Text style={[styles.headerTitle, { color: textColor }]}>{t('addAlarm')}</Text>
-                <Pressable onPress={handleSave} hitSlop={15}><Text style={{ color: accentColor, fontSize: 18, fontWeight: 'bold' }}>{t('save')}</Text></Pressable>
+                <Pressable onPress={handleSave} disabled={hasInvalidStart} hitSlop={15} style={hasInvalidStart && { opacity: 0.4 }}><Text style={{ color: accentColor, fontSize: 18, fontWeight: 'bold' }}>{t('save')}</Text></Pressable>
               </View>
             </View>
 
             <View style={styles.topSection}>
-              <View style={[styles.pickerRow, isRTL ? { flexDirection: 'row-reverse' } : { flexDirection: 'row' }]}>
+              <View style={styles.pickerRow}>
                 <View style={styles.sideSpacer} />
                 <View style={styles.wheelsCenter}>
-                  <WheelPicker data={displayHoursData} selectedValue={getDisplayHour(hour)} onValueChange={handleHourChange} textColor={textColor} onCycleCross={is24Hour ? undefined : mainAm.flipOnCross} />
+                  <WheelPicker itemHeight={vs(40)} fontSize={vs(26)} data={displayHoursData} selectedValue={getDisplayHour(hour)} onValueChange={handleHourChange} textColor={textColor} onCycleCross={is24Hour ? undefined : mainAm.flipOnCross} />
                   <Text style={[styles.colon, { color: textColor }]}>:</Text>
-                  <WheelPicker key={`min-wheel-${minuteStep}`} data={minuteStep === 5 ? mins5Data : mins1Data} selectedValue={minute} onValueChange={setMinute} textColor={textColor} onPressCenter={() => toggleStep(minute, minuteStep, setMinuteStep, setMinute)} />
+                  <WheelPicker key={`min-wheel-${minuteStep}`} itemHeight={vs(40)} fontSize={vs(26)} data={minuteStep === 5 ? mins5Data : mins1Data} selectedValue={minute} onValueChange={setMinute} textColor={textColor} onPressCenter={() => toggleStep(minute, minuteStep, setMinuteStep, setMinute)} />
                 </View>
                 <View style={styles.sideSpacer}>
                   {!is24Hour && (
-                    <View style={[styles.amPmContainer, isRTL ? { alignItems: 'flex-end' } : { alignItems: 'flex-start' }]}>
+                    <View style={[styles.amPmContainer, { alignItems: 'flex-start' }]}>
                       <Pressable onPress={() => handleAmPmToggle(true)} style={[styles.amPmBtn, isAm ? styles.amPmBtnActive : styles.amPmBtnInactive]}><Text style={[styles.amPmText, isAm ? styles.amPmTextActive : styles.amPmTextInactive]}>AM</Text></Pressable>
                       <Pressable onPress={() => handleAmPmToggle(false)} style={[styles.amPmBtn, !isAm ? styles.amPmBtnActive : styles.amPmBtnInactive]}><Text style={[styles.amPmText, !isAm ? styles.amPmTextActive : styles.amPmTextInactive]}>PM</Text></Pressable>
                     </View>
@@ -527,8 +611,8 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                 </View>
               </View>
 
-              <View style={[styles.daysControlRow, isRTL ? { flexDirection: 'row-reverse' } : { flexDirection: 'row' }]}>
-                <Pressable style={styles.iconBtn} onPress={() => setDateModalVisible(true)}>
+              <View style={styles.daysControlRow}>
+                <Pressable style={styles.iconBtn} onPress={openDateModal} accessibilityRole="button" accessibilityLabel={t('specificDate')}>
                   <Ionicons name="calendar-outline" size={24} color={isDateActive ? accentColor : subTextColor} />
                 </Pressable>
                 <Pressable style={styles.actionBtnDaily} onPress={() => { setRepeatDays(repeatDays.length === daysArray.length ? [] : [0, 1, 2, 3, 4, 5, 6]); setIsDateActive(false); setIsIntervalActive(false); }}>
@@ -541,22 +625,24 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               {daysArray.map((day, index) => {
                 const isActive = repeatDays.includes(index) && !hasDeadline;
                 return (
-                  <View key={index} style={[styles.dayCircle, { backgroundColor: isActive ? accentColor : sectionBg }]}>
-                    <Text style={{ color: isActive ? '#FFF' : textColor, fontSize: 14, fontWeight: 'bold' }}>{day}</Text>
+                  <View key={index} style={styles.dayCell}>
+                    <View style={[styles.dayCircle, { width: DAY_SIZE, height: DAY_SIZE, borderRadius: DAY_SIZE / 2, backgroundColor: isActive ? accentColor : sectionBg }]}>
+                      <Text style={{ color: isActive ? '#FFF' : textColor, fontSize: 14, fontWeight: 'bold' }}>{day}</Text>
+                    </View>
                   </View>
                 );
               })}
             </View>
 
-            <View style={[styles.middleFlexContainer, isRTL ? { flexDirection: 'row-reverse' } : { flexDirection: 'row' }]}>
-               <View style={[styles.statusTextWrapper, isRTL ? { flexDirection: 'row-reverse', paddingLeft: 10 } : { flexDirection: 'row', paddingRight: 10 }]}>
+            <View style={styles.middleFlexContainer}>
+               <View style={styles.statusTextWrapper}>
                  {hasDeadline && (
                    <>
-                     <Text style={[styles.statusTextInfo, { color: textColor }]} numberOfLines={1} adjustsFontSizeToFit>
+                     <Text style={[styles.statusTextInfo, { color: hasInvalidStart ? softErrorColor : textColor }]} numberOfLines={1} adjustsFontSizeToFit>
                        {statusText}
                      </Text>
-                     <Pressable style={styles.trashBtnSmall} onPress={() => { setIsIntervalActive(false); setIsDateActive(false); setRepeatDays([]); }}>
-                       <Ionicons name="trash-outline" size={18} color="#FF3B30" />
+                     <Pressable style={styles.trashBtnSmall} hitSlop={10} accessibilityRole="button" accessibilityLabel={t('delete')} onPress={() => { setIsIntervalActive(false); setIsDateActive(false); setRepeatDays([]); }}>
+                       <Ionicons name="trash-outline" size={18} color={colors.danger} />
                      </Pressable>
                    </>
                  )}
@@ -566,19 +652,19 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                </Pressable>
             </View>
 
-            <View style={styles.bottomSection}>
+            <View style={[styles.bottomSection, { paddingBottom: Math.round(SCREEN_HEIGHT * (Platform.OS === 'ios' ? 0.035 : 0.022)) }]}>
               <View style={[styles.settingsBlock, { backgroundColor: sectionBg }]}>
-                <View style={[styles.optionRow, { borderBottomColor: isDark ? '#333' : '#E5E5EA' }]}>
+                <View style={[styles.optionRow, { borderBottomColor: dividerColor }]}>
                   <Text style={{ color: textColor, fontSize: 16 }}>{t('name')}</Text>
-                  <TextInput style={[styles.inlineInput, { color: textColor }]} placeholder={t('enterName')} placeholderTextColor={subTextColor} value={label} onChangeText={setLabel} textAlign={isRTL ? 'left' : 'right'} />
+                  <TextInput style={[styles.inlineInput, { color: textColor }]} placeholder={t('enterName')} placeholderTextColor={subTextColor} returnKeyType="done" value={label} onChangeText={setLabel} textAlign={isRTL ? 'left' : 'right'} />
                 </View>
 
-                <Pressable style={[styles.optionRow, { borderBottomColor: isDark ? '#333' : '#E5E5EA' }]} onPress={() => setRingtoneModalVisible(true)}>
+                <Pressable style={[styles.optionRow, { borderBottomColor: dividerColor }]} onPress={() => setRingtoneModalVisible(true)}>
                   <Text style={{ color: textColor, fontSize: 16 }}>{t('ringtone')}</Text>
-                  <View style={styles.optionRight}><Text style={{ color: textColor, fontSize: 16 }}>{ringtone}</Text><Ionicons name="chevron-forward" size={20} color={subTextColor} /></View>
+                  <View style={styles.optionRight}><Text style={{ color: textColor, fontSize: 16 }}>{ringtoneLabel(ringtone)}</Text><Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={subTextColor} /></View>
                 </Pressable>
                 
-                <View style={[styles.optionRow, { borderBottomColor: isDark ? '#333' : '#E5E5EA' }]}>
+                <View style={[styles.optionRow, { borderBottomColor: dividerColor }]}>
                   <Text style={{ color: textColor, fontSize: 16 }}>{t('vibrate')}</Text>
                   <CustomSwitch value={isVibrate} onValueChange={setIsVibrate} />
                 </View>
@@ -591,18 +677,18 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
 
               <Pressable style={[styles.groupBtn, { backgroundColor: sectionBg }]} onPress={() => setGroupModalVisible(true)}>
                 <Ionicons name="folder-outline" size={20} color={accentColor} />
-                <Text style={{ color: accentColor, fontSize: 16, fontWeight: '600', marginLeft: 8 }}>
+                <Text style={{ color: accentColor, fontSize: 16, fontWeight: '600' }}>
                   {selectedGroup ? `${t('groupPrefix')}${selectedGroup}` : t('addGroup')}
                 </Text>
               </Pressable>
             </View>
 
-            <Modal visible={intervalModalVisible} transparent animationType="fade">
-              <Pressable style={styles.popupOverlayCenter} onPress={() => setIntervalModalVisible(false)}>
+            <Modal supportedOrientations={['portrait']} visible={intervalModalVisible} transparent animationType="fade" onRequestClose={cancelIntervalModal}>
+              <Pressable style={styles.popupOverlayCenter} onPress={cancelIntervalModal}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg, paddingBottom: 25 }]} onPress={() => {}}>
                   <View style={styles.intervalHeader}>
-                    <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={() => setIntervalModalVisible(false)}><Text style={{ color: '#FF3B30', fontSize: 16 }}>{t('cancel')}</Text></Pressable>
-                    <Text style={[styles.popupTitle, { flex: 2, textAlign: 'center', marginBottom: 0, color: textColor }]}>{t('hourlyRepeat')}</Text>
+                    <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={cancelIntervalModal}><Text style={{ color: accentColor, fontSize: 16 }}>{t('cancel')}</Text></Pressable>
+                    <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.popupTitle, { flex: 2, textAlign: 'center', marginBottom: 0, color: textColor }]}>{t('hourlyRepeat')}</Text>
                     <View style={{flex: 1, alignItems: 'flex-end'}}>
                       <Pressable
                         style={[styles.primaryActionBtn, isIntervalInvalid && { opacity: 0.4 }]}
@@ -615,16 +701,16 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                   </View>
 
                   <View style={styles.intervalTable}>
-                    <View style={[styles.intervalTimesRow, { borderBottomColor: dividerColor }, isRTL && { flexDirection: 'row-reverse' }]}>
+                    <View style={[styles.intervalTimesRow, { borderBottomColor: dividerColor }]}>
                       <View style={styles.intervalCol}>
                         <View style={styles.intervalHeaderBox}>
                           <Text style={[styles.intervalPopupLabel, { color: textColor }]}>{t('startTime')}</Text>
                           <View style={styles.tomorrowSlot}>{isStartTomorrow && <Text style={styles.tomorrowText}>{t('tomorrow')}</Text>}</View>
                         </View>
                         <View style={styles.intervalPopupWheels}>
-                          <WheelPicker containerWidth={45} itemHeight={38} fontSize={22} data={displayHoursData} selectedValue={getDisplayHour(intStartH)} onValueChange={handleIntStartHourChange} textColor={textColor} onCycleCross={is24Hour ? undefined : startAm.flipOnCross} />
+                          <WheelPicker containerWidth={45} itemHeight={vs(38)} fontSize={vs(22)} data={displayHoursData} selectedValue={getDisplayHour(intStartH)} onValueChange={handleIntStartHourChange} textColor={textColor} onCycleCross={is24Hour ? undefined : startAm.flipOnCross} />
                           <View style={styles.colonSmallWrapper}><Text style={[styles.colonSmallCentered, { color: textColor }]}>:</Text></View>
-                          <WheelPicker key={`start-m-${intStartMStep}`} containerWidth={45} itemHeight={38} fontSize={22} data={intStartMStep === 5 ? mins5Data : mins1Data} selectedValue={intStartM} onValueChange={setIntStartM} textColor={textColor} onPressCenter={() => toggleStep(intStartM, intStartMStep, setIntStartMStep, setIntStartM)} />
+                          <WheelPicker key={`start-m-${intStartMStep}`} containerWidth={45} itemHeight={vs(38)} fontSize={vs(22)} data={intStartMStep === 5 ? mins5Data : mins1Data} selectedValue={intStartM} onValueChange={setIntStartM} textColor={textColor} onPressCenter={() => toggleStep(intStartM, intStartMStep, setIntStartMStep, setIntStartM)} />
                         </View>
                         {!is24Hour && renderAmPmSegment(intStartIsAm, toggleIntStartAmPm)}
                       </View>
@@ -635,9 +721,9 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                           <View style={styles.tomorrowSlot}>{isEndTomorrow && <Text style={styles.tomorrowText}>{t('tomorrow')}</Text>}</View>
                         </View>
                         <View style={styles.intervalPopupWheels}>
-                          <WheelPicker containerWidth={45} itemHeight={38} fontSize={22} data={displayHoursData} selectedValue={getDisplayHour(intEndH)} onValueChange={handleIntEndHourChange} textColor={textColor} onCycleCross={is24Hour ? undefined : endAm.flipOnCross} />
+                          <WheelPicker containerWidth={45} itemHeight={vs(38)} fontSize={vs(22)} data={displayHoursData} selectedValue={getDisplayHour(intEndH)} onValueChange={handleIntEndHourChange} textColor={textColor} onCycleCross={is24Hour ? undefined : endAm.flipOnCross} />
                           <View style={styles.colonSmallWrapper}><Text style={[styles.colonSmallCentered, { color: textColor }]}>:</Text></View>
-                          <WheelPicker key={`end-m-${intEndMStep}`} containerWidth={45} itemHeight={38} fontSize={22} data={intEndMStep === 5 ? mins5Data : mins1Data} selectedValue={intEndM} onValueChange={setIntEndM} textColor={textColor} onPressCenter={() => toggleStep(intEndM, intEndMStep, setIntEndMStep, setIntEndM)} />
+                          <WheelPicker key={`end-m-${intEndMStep}`} containerWidth={45} itemHeight={vs(38)} fontSize={vs(22)} data={intEndMStep === 5 ? mins5Data : mins1Data} selectedValue={intEndM} onValueChange={setIntEndM} textColor={textColor} onPressCenter={() => toggleStep(intEndM, intEndMStep, setIntEndMStep, setIntEndM)} />
                         </View>
                         {!is24Hour && renderAmPmSegment(intEndIsAm, toggleIntEndAmPm)}
                       </View>
@@ -653,17 +739,17 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                       <View style={styles.intervalPopupWheelsRelative}>
                         <View style={styles.wheelWithLabel}>
                           <Text style={styles.absLabel}>{t('hoursTitle')}</Text>
-                          <WheelPicker containerWidth={55} itemHeight={38} fontSize={22} data={hours24Data} selectedValue={intStepH} onValueChange={setIntStepH} textColor={textColor} />
+                          <WheelPicker containerWidth={55} itemHeight={vs(38)} fontSize={vs(22)} data={hours24Data} selectedValue={intStepH} onValueChange={setIntStepH} textColor={textColor} />
                         </View>
                         <View style={styles.colonSmallWrapper}><Text style={[styles.colonSmallCentered, { color: textColor, marginTop: 15 }]}>:</Text></View>
                         <View style={styles.wheelWithLabel}>
                           <Text style={styles.absLabel}>{t('minutesTitle')}</Text>
-                          <WheelPicker key={`step-m-${intStepMStep}`} containerWidth={55} itemHeight={38} fontSize={22} data={intStepMStep === 5 ? mins5Data : mins1Data} selectedValue={intStepM} onValueChange={setIntStepM} textColor={textColor} onPressCenter={() => toggleStep(intStepM, intStepMStep, setIntStepMStep, setIntStepM)} />
+                          <WheelPicker key={`step-m-${intStepMStep}`} containerWidth={55} itemHeight={vs(38)} fontSize={vs(22)} data={intStepMStep === 5 ? mins5Data : mins1Data} selectedValue={intStepM} onValueChange={setIntStepM} textColor={textColor} onPressCenter={() => toggleStep(intStepM, intStepMStep, setIntStepMStep, setIntStepM)} />
                         </View>
                         <View style={styles.colonSmallWrapper}><Text style={[styles.colonSmallCentered, { color: textColor, marginTop: 15 }]}>:</Text></View>
                         <View style={styles.wheelWithLabel}>
                           <Text style={styles.absLabel}>{t('secondsTitle')}</Text>
-                          <WheelPicker key={`step-s-${intStepSStep}`} containerWidth={55} itemHeight={38} fontSize={22} data={intStepSStep === 5 ? mins5Data : mins1Data} selectedValue={intStepS} onValueChange={setIntStepS} textColor={textColor} onPressCenter={() => toggleStep(intStepS, intStepSStep, setIntStepSStep, setIntStepS)} />
+                          <WheelPicker key={`step-s-${intStepSStep}`} containerWidth={55} itemHeight={vs(38)} fontSize={vs(22)} data={intStepSStep === 5 ? mins5Data : mins1Data} selectedValue={intStepS} onValueChange={setIntStepS} textColor={textColor} onPressCenter={() => toggleStep(intStepS, intStepSStep, setIntStepSStep, setIntStepS)} />
                         </View>
                       </View>
                     </View>
@@ -677,17 +763,14 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               </Pressable>
             </Modal>
 
-            <Modal visible={dateModalVisible} transparent animationType="fade">
-              <Pressable style={styles.popupOverlayCenter} onPress={() => setDateModalVisible(false)}>
+            <Modal supportedOrientations={['portrait']} visible={dateModalVisible} transparent animationType="fade" onRequestClose={cancelDateModal}>
+              <Pressable style={styles.popupOverlayCenter} onPress={cancelDateModal}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg, paddingBottom: 20 }]} onPress={() => {}}>
                   <View style={styles.intervalHeader}>
-                    <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={() => {
-                        setIsDateActive(false); 
-                        setDateModalVisible(false);
-                    }}>
-                      <Text style={{ color: '#FF3B30', fontSize: 16 }}>{t('cancel')}</Text>
+                    <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={cancelDateModal}>
+                      <Text style={{ color: accentColor, fontSize: 16 }}>{t('cancel')}</Text>
                     </Pressable>
-                    <Text style={[styles.popupTitle, { flex: 2, textAlign: 'center', marginBottom: 0, color: textColor }]}>{t('specificDate')}</Text>
+                    <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.popupTitle, { flex: 2, textAlign: 'center', marginBottom: 0, color: textColor }]}>{t('specificDate')}</Text>
                     <View style={{flex: 1, alignItems: 'flex-end'}}>
                       <Pressable style={styles.primaryActionBtn} onPress={() => { setIsDateActive(true); setIsIntervalActive(false); setRepeatDays([]); setDateModalVisible(false); }}>
                         <Text style={styles.primaryActionBtnText}>{t('confirm')}</Text>
@@ -696,18 +779,21 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                   </View>
                   
                   <View style={styles.calendarControls}>
-                    <Pressable onPress={() => { if (calMonth === 0) { setCalMonth(11); setCalYear(y=>y-1); } else setCalMonth(m=>m-1); }}><Ionicons name="chevron-back" size={24} color={accentColor} /></Pressable>
+                    <Pressable onPress={() => { if (calMonth === 0) { setCalMonth(11); setCalYear(y=>y-1); } else setCalMonth(m=>m-1); }}><Ionicons name={isRTL ? 'chevron-forward' : 'chevron-back'} size={24} color={accentColor} /></Pressable>
                     
-                    <Pressable onPress={() => {
-                        setPickerDay(selDate.getDate());
-                        setPickerMonth(calMonth + 1);
-                        setPickerYear(calYear);
-                        setFullDateModalVisible(true);
-                    }}>
+                    {/* מסגרת כדי שיהיה ברור שאפשר ללחוץ ולבחור תאריך מדויק */}
+                    <Pressable
+                      collapsable={false}
+                      onPress={openFullDatePicker}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('exactDate')}
+                      style={[styles.calTitleBtn, { borderColor: subTextColor }]}
+                    >
                       <Text style={{ fontSize: 18, color: textColor, fontWeight: 'bold' }}>{pad(calMonth+1)} / {calYear}</Text>
                     </Pressable>
                     
-                    <Pressable onPress={() => { if (calMonth === 11) { setCalMonth(0); setCalYear(y=>y+1); } else setCalMonth(m=>m+1); }}><Ionicons name="chevron-forward" size={24} color={accentColor} /></Pressable>
+                    <Pressable onPress={() => { if (calMonth === 11) { setCalMonth(0); setCalYear(y=>y+1); } else setCalMonth(m=>m+1); }}><Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={24} color={accentColor} /></Pressable>
                   </View>
 
                   <View style={styles.calendarGrid}>
@@ -716,16 +802,19 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                       if (!dayNum) return <View key={`d-${i}`} style={styles.calCell} />;
                       const isSel = dayNum === selDate.getDate() && calMonth === selDate.getMonth() && calYear === selDate.getFullYear();
                       const isToday = dayNum === now.getDate() && calMonth === now.getMonth() && calYear === now.getFullYear();
+                      // תאריכים שכבר עברו מעומעמים ואי אפשר ללחוץ עליהם
+                      const isPast = new Date(calYear, calMonth, dayNum) < todayStart;
                       return (
                         <CalendarDay
                           // ה-key כולל את המצב, כך שבכל שינוי בחירה היום נבנה מחדש מאפס (עיגול תקין)
-                          key={`d-${i}-${isSel ? 's' : 'n'}${isToday ? 't' : ''}`}
+                          key={`d-${i}-${isSel ? 's' : 'n'}${isToday ? 't' : ''}${isPast ? 'p' : ''}`}
                           dayNum={dayNum}
                           isSel={isSel}
                           isToday={isToday}
                           accentColor={accentColor}
                           textColor={textColor}
                           gapColor={sectionBg}
+                          disabled={isPast}
                           onPress={() => setSelDate(new Date(calYear, calMonth, dayNum))}
                         />
                       );
@@ -735,50 +824,53 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               </Pressable>
             </Modal>
 
-            <Modal visible={fullDateModalVisible} transparent animationType="fade">
+            <Modal supportedOrientations={['portrait']} visible={fullDateModalVisible} transparent animationType="fade" onRequestClose={() => setFullDateModalVisible(false)}>
               <Pressable style={styles.popupOverlayCenter} onPress={() => setFullDateModalVisible(false)}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg }]} onPress={() => {}}>
                   <View style={styles.intervalHeader}>
-                    <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={() => setFullDateModalVisible(false)}><Text style={{ color: '#FF3B30', fontSize: 16 }}>{t('cancel')}</Text></Pressable>
-                    <Text style={[styles.popupTitle, { flex: 2, textAlign: 'center', marginBottom: 0, color: textColor }]}>{t('exactDate')}</Text>
+                    <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={() => setFullDateModalVisible(false)}><Text style={{ color: accentColor, fontSize: 16 }}>{t('cancel')}</Text></Pressable>
+                    <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.popupTitle, { flex: 2, textAlign: 'center', marginBottom: 0, color: textColor }]}>{t('exactDate')}</Text>
                     <View style={{flex: 1, alignItems: 'flex-end'}}>
                       <Pressable style={styles.primaryActionBtn} onPress={() => {
-                        setCalYear(pickerYear);
-                        setCalMonth(pickerMonth - 1);
-                        setSelDate(new Date(pickerYear, pickerMonth - 1, pickerDay));
+                        let picked = new Date(pickerYear, pickerMonth - 1, Math.min(pickerDay, daysInPickerMonth));
+                        // תאריך שכבר עבר מתעגל להיום
+                        if (picked < todayStart) picked = new Date(todayStart);
+                        setCalYear(picked.getFullYear());
+                        setCalMonth(picked.getMonth());
+                        setSelDate(picked);
                         setFullDateModalVisible(false);
                       }}><Text style={styles.primaryActionBtnText}>{t('confirm')}</Text></Pressable>
                     </View>
                   </View>
                   
-                  <View style={{ flexDirection: isRTL ? 'row-reverse' : 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 10 }}>
-                     <WheelPicker itemHeight={40} fontSize={22} data={pickerDaysData} selectedValue={pickerDay} onValueChange={setPickerDay} textColor={textColor} />
+                  <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 10 }}>
+                     <WheelPicker key={`pd-${daysInPickerMonth}`} itemHeight={vs(40)} fontSize={vs(22)} data={pickerDaysData} selectedValue={pickerDay} onValueChange={setPickerDay} textColor={textColor} />
                      <Text style={{ fontSize: 24, marginHorizontal: 10, color: textColor }}>/</Text>
-                     <WheelPicker itemHeight={40} fontSize={22} data={pickerMonthsData} selectedValue={pickerMonth} onValueChange={setPickerMonth} textColor={textColor} />
+                     <WheelPicker itemHeight={vs(40)} fontSize={vs(22)} data={pickerMonthsData} selectedValue={pickerMonth} onValueChange={onPickerMonthChange} textColor={textColor} />
                      <Text style={{ fontSize: 24, marginHorizontal: 10, color: textColor }}>/</Text>
-                     <WheelPicker itemHeight={40} fontSize={22} data={pickerYearsData} selectedValue={pickerYear} onValueChange={setPickerYear} textColor={textColor} />
+                     <WheelPicker itemHeight={vs(40)} fontSize={vs(22)} data={pickerYearsData} selectedValue={pickerYear} onValueChange={onPickerYearChange} textColor={textColor} />
                   </View>
                 </Pressable>
               </Pressable>
             </Modal>
 
-            <Modal visible={groupModalVisible} transparent animationType="fade">
+            <Modal supportedOrientations={['portrait']} visible={groupModalVisible} transparent animationType="fade" onRequestClose={() => setGroupModalVisible(false)}>
               <Pressable style={styles.popupOverlayCenter} onPress={() => setGroupModalVisible(false)}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg }]} onPress={() => {}}>
                   <Text style={[styles.popupTitleCenter, { color: textColor }]}>{t('selectGroup')}</Text>
                   <ScrollView style={{ maxHeight: 200 }}>
-                    <Pressable style={[styles.popupOption, { borderBottomColor: isDark ? '#333' : '#E5E5EA' }]} onPress={() => { setSelectedGroup(null); setGroupModalVisible(false); }}>
+                    <Pressable style={[styles.popupOption, { borderBottomColor: dividerColor }]} onPress={() => { setSelectedGroup(null); setGroupModalVisible(false); }}>
                       <Text style={{ color: textColor, fontSize: 16 }}>{t('noGroup')}</Text>
                       {selectedGroup === null && <Ionicons name="checkmark" size={24} color={accentColor} />}
                     </Pressable>
                     {localGroups.map((g, idx) => (
-                      <Pressable key={g} style={[styles.popupOption, idx === localGroups.length - 1 ? { borderBottomWidth: 0 } : {}, { borderBottomColor: isDark ? '#333' : '#E5E5EA' }]} onPress={() => { setSelectedGroup(g); setGroupModalVisible(false); }}>
+                      <Pressable key={g} style={[styles.popupOption, idx === localGroups.length - 1 ? { borderBottomWidth: 0 } : {}, { borderBottomColor: dividerColor }]} onPress={() => { setSelectedGroup(g); setGroupModalVisible(false); }}>
                         <Text style={{ color: textColor, fontSize: 16 }}>{g}</Text>
                         {selectedGroup === g && <Ionicons name="checkmark" size={24} color={accentColor} />}
                       </Pressable>
                     ))}
                   </ScrollView>
-                  <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: isDark ? '#444444' : '#C6C6C8', paddingTop: 15, marginTop: 5 }}>
+                  <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.dividerStrong, paddingTop: 15, marginTop: 5 }}>
                     <Pressable style={styles.newGroupActionBtn} onPress={() => { setGroupModalVisible(false); setNewGroupModalVisible(true); }}>
                       <Text style={{ color: accentColor, fontSize: 16, fontWeight: 'bold' }}>+ {t('newGroup')}</Text>
                     </Pressable>
@@ -787,16 +879,19 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               </Pressable>
             </Modal>
 
-            <Modal visible={newGroupModalVisible} transparent animationType="fade">
-              <Pressable style={styles.popupOverlayCenter} onPress={() => setNewGroupModalVisible(false)}>
+            <Modal supportedOrientations={['portrait']} visible={newGroupModalVisible} transparent animationType="fade" onRequestClose={closeNewGroup}>
+              <Pressable style={styles.popupOverlayCenter} onPress={closeNewGroup}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg }]} onPress={() => {}}>
                   <Text style={[styles.popupTitleCenter, { color: textColor }]}>{t('newGroup')}</Text>
                   <TextInput style={[styles.newGroupInput, { color: textColor, borderColor: accentColor }]} autoFocus placeholder={t('newGroupPlaceholder')} placeholderTextColor={subTextColor} value={newGroupName} onChangeText={setNewGroupName} textAlign={isRTL ? 'left' : 'right'} />
                   <Pressable style={styles.primaryActionBtn} onPress={() => {
                     const trimmed = newGroupName.trim();
-                    if (trimmed && !localGroups.includes(trimmed)) setLocalGroups([...localGroups, trimmed]);
-                    setSelectedGroup(trimmed);
-                    setNewGroupModalVisible(false);
+                    // שם ריק לא משנה את הקבוצה שנבחרה
+                    if (trimmed) {
+                      if (!localGroups.includes(trimmed)) setLocalGroups([...localGroups, trimmed]);
+                      setSelectedGroup(trimmed);
+                    }
+                    closeNewGroup();
                   }}>
                     <Text style={[styles.primaryActionBtnText, { textAlign: 'center' }]}>{t('confirm')}</Text>
                   </Pressable>
@@ -804,15 +899,15 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               </Pressable>
             </Modal>
 
-            <Modal visible={ringtoneModalVisible} transparent animationType="fade">
+            <Modal supportedOrientations={['portrait']} visible={ringtoneModalVisible} transparent animationType="fade" onRequestClose={() => setRingtoneModalVisible(false)}>
               <Pressable style={styles.popupOverlayCenter} onPress={() => setRingtoneModalVisible(false)}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg }]} onPress={() => {}}>
                   <Text style={[styles.popupTitleCenter, { color: textColor }]}>{t('selectRingtone')}</Text>
                   <ScrollView style={{ maxHeight: 250 }}>
-                    {defaultRingtones.map((r, idx) => (
-                      <Pressable key={r} style={[styles.popupOption, idx === defaultRingtones.length - 1 ? { borderBottomWidth: 0 } : {}, { borderBottomColor: isDark ? '#333' : '#E5E5EA' }]} onPress={() => { setRingtone(r); setRingtoneModalVisible(false); }}>
-                        <Text style={{ color: r === ringtone ? accentColor : textColor, fontSize: 16, fontWeight: r === ringtone ? 'bold' : 'normal' }}>{r}</Text>
-                        {ringtone === r && <Ionicons name="checkmark" size={24} color={accentColor} />}
+                    {RINGTONES.map((r, idx) => (
+                      <Pressable key={r.id} style={[styles.popupOption, idx === RINGTONES.length - 1 ? { borderBottomWidth: 0 } : {}, { borderBottomColor: dividerColor }]} onPress={() => { setRingtone(r.id); setRingtoneModalVisible(false); }}>
+                        <Text style={{ color: r.id === ringtone ? accentColor : textColor, fontSize: 16, fontWeight: r.id === ringtone ? 'bold' : 'normal' }}>{t(r.labelKey)}</Text>
+                        {ringtone === r.id && <Ionicons name="checkmark" size={24} color={accentColor} />}
                       </Pressable>
                     ))}
                   </ScrollView>
@@ -828,60 +923,62 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
 }
 
 const styles = StyleSheet.create({
-  modalContainer: { flex: 1, paddingTop: Platform.OS === 'ios' ? 40 : 10, marginTop: Platform.OS === 'ios' ? 0 : 20, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
+  modalContainer: { flex: 1, width: '100%', maxWidth: 600, alignSelf: 'center', paddingTop: Platform.OS === 'ios' ? 40 : 10, marginTop: Platform.OS === 'ios' ? 0 : 20, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
   dragHandleAreaWrapper: { backgroundColor: 'transparent', zIndex: 10 },
-  dragHandleArea: { width: '100%', paddingTop: 10, paddingBottom: 15, alignItems: 'center' },
+  dragHandleArea: { width: '100%', paddingTop: vs(10), paddingBottom: vs(15), alignItems: 'center' },
   dragIndicator: { width: 45, height: 6, backgroundColor: '#8E8E93', borderRadius: 3, opacity: 0.4 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingBottom: 10 },
   headerTitle: { fontSize: 18, fontWeight: 'bold' },
   
   topSection: { marginTop: '1%' },
-  pickerRow: { justifyContent: 'center', alignItems: 'center', marginVertical: 8, width: '100%' },
-  sideSpacer: { flex: 1, paddingHorizontal: 15 },
-  wheelsCenter: { flexDirection: 'row', alignItems: 'center' },
-  colon: { fontSize: 40, marginHorizontal: 0, fontWeight: 'bold', marginBottom: 4 },
+  pickerRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginVertical: vs(8), width: '100%' },
+  sideSpacer: { flex: 1, paddingHorizontal: 8 },
+  // מספרי השעה תמיד משמאל לימין (שעות : דקות), גם בעברית
+  wheelsCenter: { flexDirection: 'row', direction: 'ltr', alignItems: 'center' },
+  colon: { fontSize: vs(40), marginHorizontal: 0, fontWeight: 'bold', marginBottom: 4 },
   
   amPmContainer: { gap: 8 },
-  amPmBtn: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, alignItems: 'center', backgroundColor: 'transparent' },
+  amPmBtn: { paddingVertical: 8, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, alignItems: 'center', backgroundColor: 'transparent' },
   amPmBtnActive: { backgroundColor: '#007AFF22', borderColor: '#007AFF55' },
   amPmBtnInactive: { borderColor: '#8E8E9355' },
   amPmText: { fontSize: 15, fontWeight: 'bold' },
   amPmTextActive: { color: '#007AFF' },
   amPmTextInactive: { color: '#8E8E93' },
 
-  daysControlRow: { justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, marginBottom: '1.5%' },
+  daysControlRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, marginBottom: '1.5%' },
   iconBtn: { padding: 4 },
   actionBtnDaily: { paddingVertical: 5, paddingHorizontal: 12, backgroundColor: '#007AFF15', borderColor: '#007AFF40', borderWidth: 1, borderRadius: 16 },
   actionBtnText: { color: '#007AFF', fontSize: 13, fontWeight: 'bold' },
 
-  daysRow: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 20, direction: 'rtl' },
-  dayCircle: { width: 40, height: 40, borderRadius: 20, justifyContent: 'center', alignItems: 'center' },
+  daysRow: { flexDirection: 'row', paddingHorizontal: 20 },
+  dayCell: { flex: 1, alignItems: 'center' },
+  dayCircle: { justifyContent: 'center', alignItems: 'center' },
   
-  middleFlexContainer: { height: SCREEN_HEIGHT * 0.08, paddingHorizontal: 20, justifyContent: 'space-between', alignItems: 'center' },
-  statusTextWrapper: { flex: 1, alignItems: 'center', gap: 6 },
+  middleFlexContainer: { height: SCREEN_HEIGHT * 0.08, flexDirection: 'row', paddingHorizontal: 20, justifyContent: 'space-between', alignItems: 'center' },
+  statusTextWrapper: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, paddingEnd: 10 },
   statusTextInfo: { fontSize: 14, fontWeight: '500', opacity: 0.9, flexShrink: 1 },
   trashBtnSmall: { padding: 4, backgroundColor: '#FF3B3015', borderRadius: 6 },
   actionBtnSmall: { paddingVertical: 5, paddingHorizontal: 12, backgroundColor: '#007AFF08', borderColor: '#007AFF25', borderWidth: 1, borderRadius: 12 },
   actionBtnActive: { backgroundColor: '#007AFF' },
   actionBtnSmallText: { color: '#007AFF', fontSize: 12, fontWeight: '600' },
 
-  bottomSection: { flex: 1, paddingBottom: Platform.OS === 'ios' ? 30 : 20 },
-  settingsBlock: { flex: 1, marginHorizontal: 16, borderRadius: 14, overflow: 'hidden', marginBottom: 20 },
+  bottomSection: { flex: 1 },
+  settingsBlock: { flex: 1, marginHorizontal: 16, borderRadius: 14, overflow: 'hidden', marginBottom: vs(20) },
   
   optionRow: { flex: 1, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 18, borderBottomWidth: 0.5 },
   optionRight: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   inlineInput: { flex: 1, fontSize: 16, paddingHorizontal: 10, height: '100%' },
-  groupBtn: { marginHorizontal: 16, borderRadius: 14, height: 60, flexDirection: 'row', justifyContent: 'center', alignItems: 'center' },
+  groupBtn: { marginHorizontal: 16, borderRadius: 14, height: vs(60), flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8 },
 
-  popupOverlayCenter: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 20 },
-  popupContentCenter: { width: '100%', borderRadius: 16, padding: 20, elevation: 5, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 4 },
+  popupOverlayCenter: { flex: 1, direction: LAYOUT_DIR, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 20 },
+  popupContentCenter: { width: '100%', maxWidth: 420, borderRadius: 16, padding: 20, elevation: 5, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 4 },
   
   primaryActionBtn: { backgroundColor: '#007AFF', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8 },
   primaryActionBtnText: { color: '#FFF', fontSize: 16, fontWeight: 'bold' },
   
-  intervalHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 20, alignItems: 'center', width: '100%' },
+  intervalHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: vs(20), alignItems: 'center', width: '100%' },
   intervalTable: { width: '100%', alignItems: 'center' },
-  intervalTimesRow: { flexDirection: 'row', justifyContent: 'space-between', width: '100%', borderBottomWidth: 0.5, borderBottomColor: '#333', paddingBottom: 15, marginBottom: 15 },
+  intervalTimesRow: { flexDirection: 'row', justifyContent: 'space-between', width: '100%', borderBottomWidth: 0.5, borderBottomColor: '#333', paddingBottom: vs(15), marginBottom: vs(15) },
   intervalRowBottom: { alignItems: 'center', width: '100%' },
   intervalCol: { flex: 1, alignItems: 'center' },
   
@@ -890,7 +987,7 @@ const styles = StyleSheet.create({
   tomorrowText: { color: '#007AFF', fontSize: 11, fontWeight: 'bold' },
   intervalPopupLabel: { fontSize: 15, fontWeight: '600' },
   
-  intervalPopupWheels: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  intervalPopupWheels: { flexDirection: 'row', direction: 'ltr', alignItems: 'center', justifyContent: 'center' },
   amPmSegment: { flexDirection: 'row', direction: 'ltr', borderWidth: 1, borderRadius: 10, overflow: 'hidden', marginTop: 10 },
   amPmSegmentBtn: { minWidth: 48, height: 32, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center' },
   amPmSegmentBtnActive: { backgroundColor: '#007AFF' },
@@ -901,15 +998,16 @@ const styles = StyleSheet.create({
   colonSmallCentered: { fontSize: 24, fontWeight: 'bold', marginBottom: 0 },
   
   
-  intervalPopupWheelsRelative: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  intervalPopupWheelsRelative: { flexDirection: 'row', direction: 'ltr', alignItems: 'center', justifyContent: 'center' },
   wheelWithLabel: { alignItems: 'center' },
   absLabel: { fontSize: 11, color: '#8E8E93', marginBottom: 5 },
   
   popupTitle: { fontSize: 18, fontWeight: 'bold' },
   popupTitleCenter: { fontSize: 18, fontWeight: 'bold', textAlign: 'center', marginBottom: 15 },
 
+  calTitleBtn: { borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 6 },
   calendarControls: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, paddingHorizontal: 10 },
-  calendarGrid: { flexDirection: 'row', flexWrap: 'wrap', direction: 'ltr' }, 
+  calendarGrid: { flexDirection: 'row', flexWrap: 'wrap' },
   calDayHeader: { width: '14.2857%', textAlign: 'center', marginBottom: 10, fontWeight: 'bold' },
   // גודל קבוע (לא תלוי ברוחב באחוזים) כדי שהעיגולים יהיו תמיד עגולים לגמרי
   calCell: { width: '14.2857%', height: 42, justifyContent: 'center', alignItems: 'center', marginBottom: 2 },

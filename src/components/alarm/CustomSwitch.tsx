@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from 'react';
-import { Pressable, Animated, StyleSheet, useColorScheme } from 'react-native';
+import { Pressable, Animated, StyleSheet } from 'react-native';
+import { isRTL } from '../../constants/translations';
+import { useAppTheme } from '../../constants/appTheme';
 
 interface CustomSwitchProps {
   value: boolean;
@@ -7,24 +9,30 @@ interface CustomSwitchProps {
   disabled?: boolean;
 }
 
+// מיקום הכפתור העגול (מהקצה השמאלי של המסילה). בעברית המתג מתהפך: "פעיל" = שמאל
+const OFF_X = isRTL ? 25 : 2;
+const ON_X = isRTL ? 2 : 25;
+
 export default function CustomSwitch({ value, onValueChange, disabled }: CustomSwitchProps) {
-  const isDark = useColorScheme() === 'dark';
-  const translateX = useRef(new Animated.Value(value ? 25 : 2)).current;
+  const { colors } = useAppTheme();
+  const translateX = useRef(new Animated.Value(value ? ON_X : OFF_X)).current;
 
   useEffect(() => {
     Animated.spring(translateX, {
-      toValue: value ? 25 : 2,
+      toValue: value ? ON_X : OFF_X,
       useNativeDriver: true,
       bounciness: 2,
     }).start();
   }, [value]);
 
   const trackColor = disabled
-    ? (isDark ? '#2C2C2E' : '#D1D1D6')
-    : value ? '#007AFF' : (isDark ? '#39393D' : '#E5E5EA');
+    ? colors.switchDisabled
+    : value ? colors.accent : colors.switchOff;
 
   return (
     <Pressable
+      accessibilityRole="switch"
+      accessibilityState={{ checked: value, disabled: !!disabled }}
       onPress={() => !disabled && onValueChange(!value)}
       style={[styles.track, { backgroundColor: trackColor, opacity: disabled ? 0.5 : 1 }]}
     >
@@ -34,6 +42,7 @@ export default function CustomSwitch({ value, onValueChange, disabled }: CustomS
 }
 
 const styles = StyleSheet.create({
-  track: { width: 51, height: 27, borderRadius: 13.5, justifyContent: 'center' },
-  thumb: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#FFF', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.2, shadowRadius: 2, elevation: 2 },
+  track: { width: 51, height: 27, borderRadius: 13.5 },
+  // מיקום פיזי (left) ולא לוגי, כדי שהתנועה תהיה זהה בכל כיוון כתיבה
+  thumb: { position: 'absolute', left: 0, top: 1.5, width: 24, height: 24, borderRadius: 12, backgroundColor: '#FFF', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.2, shadowRadius: 2, elevation: 2 },
 });

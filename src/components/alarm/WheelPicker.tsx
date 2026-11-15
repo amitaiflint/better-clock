@@ -19,7 +19,10 @@ interface WheelPickerProps {
 }
 
 export default function WheelPicker({ data, selectedValue, onValueChange, textColor, onPressCenter, itemHeight = 40, fontSize = 26, containerWidth, onCycleCross }: WheelPickerProps) {
-  const extendedData = Array(INFINITE_MULTIPLIER).fill(data).flat();
+  // הרשימה המורחבת נבנית רק כשתוכן הנתונים משתנה (ולא בכל רינדור של המסך)
+  const dataKey = data.join(',');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const extendedData = useMemo(() => Array(INFINITE_MULTIPLIER).fill(data).flat() as number[], [dataKey]);
   const safeValue = data.includes(selectedValue) ? selectedValue : data[0];
   const initialCenterIndex = Math.floor(INFINITE_MULTIPLIER / 2) * data.length + data.indexOf(safeValue);
   
@@ -89,7 +92,7 @@ export default function WheelPicker({ data, selectedValue, onValueChange, textCo
 
           return (
             <Pressable style={{ height: itemHeight, justifyContent: 'center', alignItems: 'center', width: '100%' }} onPress={onPressCenter}>
-              <Animated.Text style={{ fontSize: fontSize, fontWeight: 'bold', color: textColor, opacity, transform: [{ scale }] }}>
+              <Animated.Text allowFontScaling={false} style={{ fontSize: fontSize, fontWeight: 'bold', color: textColor, opacity, transform: [{ scale }] }}>
                 {item.toString().padStart(2, '0')}
               </Animated.Text>
             </Pressable>

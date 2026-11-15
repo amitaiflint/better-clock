@@ -3,6 +3,7 @@ import { getLocales, getCalendars } from 'expo-localization';
 export const translations = {
   he: {
     cancel: 'ביטול',
+    delete: 'מחק',
     save: 'שמור',
     addAlarm: 'הוספת שעון',
     name: 'שם',
@@ -42,9 +43,19 @@ export const translations = {
     intervalEndBeforeStartError: 'שעת הסיום חייבת להיות אחרי שעת ההתחלה',
     intervalTooLongError: 'המרווח לא יכול להיות ארוך מהטווח בין ההתחלה לסיום ({range})',
     intervalDesc: 'כל {interval} משעה {start} עד {end}',
+    invalidStartTime: 'זמן התחלה לא תקין',
+    timer: 'טיימר',
+    stopwatch: 'סטופר',
+    worldClock: 'שעון עולמי',
+    defaultGroups: ['בוקר', 'עבודה'],
+    appearance: 'מראה',
+    themeSystem: 'לפי המכשיר',
+    themeLight: 'בהיר',
+    themeDark: 'כהה',
   },
   en: {
     cancel: 'Cancel',
+    delete: 'Delete',
     save: 'Save',
     addAlarm: 'Add Alarm',
     name: 'Name',
@@ -84,21 +95,32 @@ export const translations = {
     intervalEndBeforeStartError: 'End time must be after start time',
     intervalTooLongError: "Interval can't be longer than the range between start and end ({range})",
     intervalDesc: 'Every {interval} from {start} to {end}',
+    invalidStartTime: 'Invalid start time',
+    timer: 'Timer',
+    stopwatch: 'Stopwatch',
+    worldClock: 'World Clock',
+    defaultGroups: ['Morning', 'Work'],
+    appearance: 'Appearance',
+    themeSystem: 'System',
+    themeLight: 'Light',
+    themeDark: 'Dark',
   },
 };
 
 const locales = getLocales();
 const calendars = getCalendars();
 
-export const currentLang = locales[0]?.languageCode === 'en' ? 'en' : 'he';
-export const uses24HourClock = calendars && calendars.length > 0 
-  ? calendars[0].uses24hourClock 
-  : !new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12;
+// ברירת המחדל היא אנגלית. עברית רק אם שפת המכשיר היא עברית
+const deviceLang = locales[0]?.languageCode;
+export const currentLang: 'he' | 'en' = deviceLang === 'he' || deviceLang === 'iw' ? 'he' : 'en';
+export const isRTL = currentLang === 'he';
+// לפי ההגדרה של הטלפון. אם המכשיר לא מדווח עליה (null) - ברירת המחדל היא שעון של 24 שעות
+export const uses24HourClock: boolean = calendars?.[0]?.uses24hourClock ?? true;
 
 export function t(key: keyof typeof translations['he']): any {
-  return (translations[currentLang] as any)[key] || (translations['he'] as any)[key] || key;
+  return (translations[currentLang] as any)[key] || (translations['en'] as any)[key] || key;
 }
 
 export function tArray(key: keyof typeof translations['he']): string[] {
-  return (translations[currentLang] as any)[key] || (translations['he'] as any)[key] || [];
+  return (translations[currentLang] as any)[key] || (translations['en'] as any)[key] || [];
 }

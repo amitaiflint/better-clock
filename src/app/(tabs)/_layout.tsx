@@ -1,15 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs, useRouter } from 'expo-router';
-import { Pressable, useColorScheme } from 'react-native';
+import { Pressable } from 'react-native';
+import { t } from '../../constants/translations';
+import { useAppTheme } from '../../constants/appTheme';
 
 export default function TabsLayout() {
-  const colorScheme = useColorScheme();
   const router = useRouter();
-  
-  // הגדרת משתנים לצבעי הרקע והטקסט לפי מצב המכשיר
-  const isDark = colorScheme === 'dark';
-  const backgroundColor = isDark ? '#121212' : '#ffffff';
-  const textColor = isDark ? '#ffffff' : '#000000';
+  const { colors } = useAppTheme();
+  const backgroundColor = colors.chrome;
+  const textColor = colors.text;
 
   return (
     <Tabs screenOptions={{
@@ -18,10 +17,10 @@ export default function TabsLayout() {
       // עיצוב תפריט הטאבים למטה
       tabBarStyle: {
         backgroundColor: backgroundColor,
-        borderTopColor: isDark ? '#333333' : '#e0e0e0', // קו הפרדה עדין
+        borderTopColor: colors.chromeBorder, // קו הפרדה עדין
       },
       tabBarActiveTintColor: textColor,
-      tabBarInactiveTintColor: isDark ? '#888888' : '#666666',
+      tabBarInactiveTintColor: colors.tabInactive,
 
       // עיצוב הכותרת העליונה
       headerStyle: {
@@ -32,7 +31,7 @@ export default function TabsLayout() {
       headerTintColor: textColor, // צבע הטקסט של הכותרת
       
       headerRight: () => (
-        <Pressable onPress={() => router.push('/settings')} style={{ marginRight: 15 }}>
+        <Pressable onPress={() => router.push('/settings')} style={{ marginHorizontal: 15 }} hitSlop={12} accessibilityRole="button" accessibilityLabel="Settings">
           <Ionicons name="settings-outline" size={24} color={textColor} />
         </Pressable>
       )
@@ -40,28 +39,28 @@ export default function TabsLayout() {
       <Tabs.Screen 
         name="index" 
         options={{ 
-          title: 'Alarm',
+          title: t('alarm'),
           tabBarIcon: ({ color }) => <Ionicons name="alarm-outline" size={24} color={color as string} />
         }} 
       />
       <Tabs.Screen 
         name="timer" 
         options={{ 
-          title: 'Timer',
+          title: t('timer'),
           tabBarIcon: ({ color }) => <Ionicons name="timer-outline" size={24} color={color as string} />
         }} 
       />
       <Tabs.Screen 
         name="stopwatch" 
         options={{ 
-          title: 'Stopwatch',
+          title: t('stopwatch'),
           tabBarIcon: ({ color }) => <Ionicons name="stopwatch-outline" size={24} color={color as string} />
         }} 
       />
       <Tabs.Screen 
         name="world-clock" 
         options={{ 
-          title: 'World Clock',
+          title: t('worldClock'),
           tabBarIcon: ({ color }) => <Ionicons name="globe-outline" size={24} color={color as string} />
         }} 
       />
