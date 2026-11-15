@@ -5,9 +5,9 @@ import { t, isRTL } from '../../constants/translations';
 import { ThemeMode, setThemeMode, useAppTheme } from '../../constants/appTheme';
 
 const OPTIONS: { mode: ThemeMode; labelKey: 'themeSystem' | 'themeLight' | 'themeDark' }[] = [
-  { mode: 'system', labelKey: 'themeSystem' },
-  { mode: 'light', labelKey: 'themeLight' },
-  { mode: 'dark', labelKey: 'themeDark' },
+  { mode: 'system', labelKey: 'themeSystem', icon: 'phone-portrait-outline'},
+  { mode: 'light', labelKey: 'themeLight', icon: 'sunny-outline' },
+  { mode: 'dark', labelKey: 'themeDark' , icon: 'moon-outline'},
 ];
 
 // בורר מצב מראה (לפי המכשיר / בהיר / כהה). אפשר להוסיף אותו למסך ההגדרות: <ThemeModeSelector />
@@ -29,7 +29,10 @@ export default function ThemeModeSelector() {
               i < OPTIONS.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider },
             ]}
           >
-            <Text style={{ color: colors.text, fontSize: 16 }}>{t(o.labelKey)}</Text>
+            <View style={{flexDirection: 'row', alignItems: 'center'}}>
+              <Ionicons name={o.icon} size={22} color={colors.text} style={{ marginRight: 14 }}/>
+              <Text style={{ color: colors.text, fontSize: 17 }}>{t(o.labelKey)}</Text>
+            </View>
             {mode === o.mode && <Ionicons name="checkmark" size={22} color={colors.accent} />}
           </Pressable>
         ))}
@@ -40,6 +43,6 @@ export default function ThemeModeSelector() {
 
 const styles = StyleSheet.create({
   title: { fontSize: 13, marginBottom: 8, marginHorizontal: 16 },
-  card: { borderRadius: 14, overflow: 'hidden', marginHorizontal: 16 },
+  card: { borderRadius: 14, overflow: 'hidden' },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 15 },
 });

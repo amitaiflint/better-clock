@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import ThemeModeSelector from '../components/settings/ThemeModeSelector'
 
 export default function SettingsScreen() {
   // זיהוי מצב המערכת הנוכחי כדי לצבוע את מסך ההגדרות עצמו
@@ -15,34 +16,11 @@ export default function SettingsScreen() {
   const cardColor = isDark ? '#1C1C1E' : '#FFFFFF';
   const textColor = isDark ? '#FFFFFF' : '#000000';
   const subTextColor = isDark ? '#8E8E93' : '#8E8E93';
-  const primaryColor = '#007AFF'; // כחול נייטרלי ובולט
-
-  // רכיב פנימי ליצירת שורת הגדרה
-  const ThemeOption = ({ id, label, icon }: { id: string, label: string, icon: any }) => (
-    <Pressable
-      style={[styles.optionRow, { backgroundColor: cardColor, borderBottomColor: isDark ? '#38383A' : '#C6C6C8' }]}
-      onPress={() => setSelectedTheme(id)}
-    >
-      <View style={styles.optionLeft}>
-        <Ionicons name={icon} size={22} color={textColor} style={styles.icon} />
-        <Text style={[styles.optionText, { color: textColor }]}>{label}</Text>
-      </View>
-      {selectedTheme === id && (
-        <Ionicons name="checkmark" size={22} color={primaryColor} />
-      )}
-    </Pressable>
-  );
 
   return (
     <View style={[styles.container, { backgroundColor: bgColor }]}>
       
-      {/* סקשן תצוגה */}
-      <Text style={[styles.sectionTitle, { color: subTextColor }]}>APPEARANCE</Text>
-      <View style={styles.cardGroup}>
-        <ThemeOption id="system" label="System Default" icon="phone-portrait-outline" />
-        <ThemeOption id="light" label="Light Mode" icon="sunny-outline" />
-        <ThemeOption id="dark" label="Dark Mode" icon="moon-outline" />
-      </View>
+      <ThemeModeSelector/>
 
       {/* סקשן אודות */}
       <Text style={[styles.sectionTitle, { color: subTextColor }]}>ABOUT</Text>
