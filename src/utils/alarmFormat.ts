@@ -1,5 +1,12 @@
 import { t, uses24HourClock } from '../constants/translations';
 
+// דחייה אוטומטית: אם לא עוצרים את השעון, הוא מצלצל שוב אחרי intervalMinutes דקות.
+// count = כמה פעמים לצלצל שוב (null = בלי הגבלה, עד שעוצרים אותו)
+export interface SnoozeSettings {
+  intervalMinutes: number;
+  count: number | null;
+}
+
 // הנתונים שמסך הוספת ההתראה מחזיר. הזמן נשמר כשדות מובנים, והעיצוב (24/12 שעות) נעשה רק בתצוגה.
 export interface AlarmData {
   hour: number;       // 0-23
@@ -10,15 +17,30 @@ export interface AlarmData {
   isOneTime: boolean;
   isVibrate: boolean;
   ringtone: string;   // מזהה הצלצול (למשל 'radar')
+  soundEnabled: boolean; // כבוי = השעון לא משמיע צלצול (רק רטט, אם הוא דלוק)
   // תאריך מסוים (חודש 1-12)
   date?: { year: number; month: number; day: number };
   // חזרה לפי שעה: ההתחלה היא hour / minute של ההתראה
   interval?: { endHour: number; endMinute: number; stepSeconds: number };
+  // דחייה אוטומטית. אם לא מוגדר - אין דחייה אוטומטית
+  snooze?: SnoozeSettings;
+  // שעון בשרשרת: מזהה השעון הקודם בשרשרת, וכמה דקות אחריו הוא מצלצל.
+  // השעה, הימים, התאריך, הקבוצה, הנודניק ו"מחק אחרי הפעלה" של שעון כזה נגזרים מהשעון הראשון (store/alarmStore.ts)
+  chainParentId?: string;
+  chainOffset?: number;
 }
 
 export interface Alarm extends AlarmData {
   id: string;
   isEnabled: boolean;
+}
+
+// ההקשר של מסך הוספה/עריכה של שעון בשרשרת
+export interface ChainContext {
+  head: Alarm;              // השעון הראשון בשרשרת
+  previous: Alarm;          // השעון שלפניו בשרשרת
+  position: number;         // המקום שלו בשרשרת (הראשון = 1)
+  previousCumulative: number; // כמה דקות עברו מהשעון הראשון עד השעון הקודם
 }
 
 export const pad2 = (n: number) => n.toString().padStart(2, '0');
@@ -36,6 +58,13 @@ export function formatClock(h: number, m: number, is24Hour: boolean = uses24Hour
   if (is24Hour) return `${pad2(h)}:${pad2(m)}`;
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return `${h12}:${pad2(m)} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+// שעה לתצוגה בכרטיס: השעה עצמה, ו-AM/PM בנפרד (ריק במצב 24 שעות) כדי שאפשר יהיה להקטין אותו
+export function formatClockParts(h: number, m: number, is24Hour: boolean = uses24HourClock): { time: string; suffix: string } {
+  if (is24Hour) return { time: `${pad2(h)}:${pad2(m)}`, suffix: '' };
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return { time: `${h12}:${pad2(m)}`, suffix: h < 12 ? 'AM' : 'PM' };
 }
 
 // הטקסט הגדול בכרטיס ההתראה

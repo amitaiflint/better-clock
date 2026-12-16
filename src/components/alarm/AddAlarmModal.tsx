@@ -17,8 +17,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { t, tArray, isRTL, uses24HourClock } from '../../constants/translations';
 import { useAppTheme } from '../../constants/appTheme';
-import { AlarmData, formatClock, formatDuration } from '../../utils/alarmFormat';
+import { Alarm, AlarmData, ChainContext, formatClock, formatDuration } from '../../utils/alarmFormat';
 import WheelPicker from './WheelPicker';
+import { useSettings, setShowVibrateOnlyWarning, setShowSilentWarning } from '../../store/settingsStore';
 import CustomSwitch from './CustomSwitch';
 
 // מידות המסך נבדקות פעם אחת בפתיחת האפליקציה
@@ -32,7 +33,13 @@ const MODAL_OFFSET_X = (SCREEN_WIDTH - MODAL_WIDTH) / 2;
 // גודל עיגולי הימים: לפי הרוחב (7 עמודות) ולפי הגובה
 const DAY_SIZE = Math.max(30, Math.min(vs(40), Math.floor((MODAL_WIDTH - 40) / 7 - 4)));
 // כיוון הפריסה של המסך לפי שפת האפליקציה (כל הרכיבים יורשים אותו)
-const LAYOUT_DIR = isRTL ? 'rtl' : 'ltr';
+// ערכי ברירת המחדל של הדחייה האוטומטית בשעון חדש
+const DEFAULT_SNOOZE_MINUTES = 5;
+const DEFAULT_SNOOZE_COUNT = 3;
+const DEFAULT_CHAIN_OFFSET_MINUTES = 5;
+const OFFSET_HOURS_DATA = Array.from({ length: 24 }, (_, i) => i);
+const SNOOZE_MINUTES_DATA = Array.from({ length: 60 }, (_, i) => i + 1);
+const SNOOZE_COUNT_DATA = Array.from({ length: 20 }, (_, i) => i + 1);
 
 // הצלצולים נשמרים לפי מזהה (ולא לפי הטקסט המתורגם), כדי שהבחירה לא תישבר כשהשפה משתנה
 const RINGTONES = [
@@ -45,8 +52,15 @@ const RINGTONES = [
 interface AddAlarmModalProps {
   visible: boolean;
   onClose: () => void;
-  onSave: (alarmData: AlarmData) => void;
+  // offsetMinutes: רק בשעון בשרשרת, כמה דקות אחרי השעון הקודם
+  onSave: (alarmData: AlarmData, offsetMinutes?: number) => void;
   globalGroups: string[];
+  // שעון קיים לעריכה. אם לא נשלח, המסך הוא הוספה של שעון חדש
+  initialAlarm?: Alarm | null;
+  // שעון בשרשרת (אחרי הראשון): הבורר הראשי הוא "כמה זמן אחרי השעון הקודם", והימים, התאריך, הקבוצה, הנודניק ו"מחק אחרי הפעלה" נקבעים לפי השעון הראשון
+  chain?: ChainContext | null;
+  // קבוצה שנבחרת מראש בשעון חדש (למשל כשמוסיפים מתוך מסך של קבוצה)
+  defaultGroup?: string | null;
 }
 
 // מנהל את מצב ה-AM/PM של גלגל שעות במצב 12 שעות.
@@ -104,17 +118,18 @@ function CalendarDay({ dayNum, isSel, isToday, accentColor, textColor, gapColor,
   );
 }
 
-export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }: AddAlarmModalProps) {
+export default function AddAlarmModal({ visible, onClose, onSave, globalGroups, initialAlarm = null, chain = null, defaultGroup = null }: AddAlarmModalProps) {
   const { isDark, colors } = useAppTheme();
   const is24Hour = uses24HourClock;
 
   const cardBg = colors.sheet;
-  const sectionBg = colors.surface;
+  // ההגדרות והפופאפים בהירים יותר מרקע המסך, כדי שיהיה הבדל ברור גם ב-dark mode
+  const sectionBg = colors.sheetSurface;
   const disabledBg = colors.surfaceDisabled;
   const textColor = colors.text;
   const subTextColor = colors.textSecondary;
   const accentColor = colors.accent;
-  const dividerColor = colors.divider;
+  const dividerColor = colors.sheetDivider;
   // גוון עדין להודעות שגיאה (במקום אדום חזק)
   const softErrorColor = colors.dangerSoft;
 
@@ -133,26 +148,6 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
 
   // הרגע שבו נפתח מסך הוספת ההתראה (בדקות מחצות). "מחר" נקבע ביחס אליו, כדי ששעת ההתחלה לא תהפוך למחר אחרי דקה
   const [intervalRefMinutes, setIntervalRefMinutes] = useState<number | null>(null);
-
-  // בכל פתיחה של המודאל הבורר הראשי מתחיל מהשעה הנוכחית, מעוגלת כלפי מעלה לכפולה של 5 דקות.
-  // כלפי מעלה (ולא לקרוב ביותר) כדי שהשעה לא תהיה קודם לעכשיו, אחרת היא הייתה מסומנת "מחר" בחזרה לפי שעה.
-  // העדכון נעשה תוך כדי רינדור (ולא ב-useEffect) כדי שהגלגלים ייבנו מההתחלה עם הערכים הנכונים, בלי הבהוב.
-  const [prevVisible, setPrevVisible] = useState(visible);
-  if (visible !== prevVisible) {
-    setPrevVisible(visible);
-    if (visible) {
-      const n = new Date();
-      let h = n.getHours();
-      let m = Math.ceil(n.getMinutes() / 5) * 5;
-      if (m === 60) { m = 0; h = (h + 1) % 24; }
-      setHour(h);
-      setMinute(m);
-      setMinuteStep(5);
-      mainAm.set(h < 12);
-      // "מחר" בחזרה לפי שעה נקבע ביחס לרגע הזה
-      setIntervalRefMinutes(n.getHours() * 60 + n.getMinutes());
-    }
-  }
 
   const [dateModalVisible, setDateModalVisible] = useState(false);
   const [fullDateModalVisible, setFullDateModalVisible] = useState(false);
@@ -196,7 +191,98 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
   const [groupModalVisible, setGroupModalVisible] = useState(false);
   const [newGroupModalVisible, setNewGroupModalVisible] = useState(false);
   const [ringtoneModalVisible, setRingtoneModalVisible] = useState(false);
+  // מתג הצלצול: כבוי = בלי צליל (רק רטט, אם הוא דלוק)
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  // פופאפ אזהרה כשמשתיקים שעון (כל עוד לא ביקשו לא להציג אותו שוב)
+  const settings = useSettings();
+  const [muteWarning, setMuteWarning] = useState<null | 'vibrateOnly' | 'silent'>(null);
+  const [muteDontShowAgain, setMuteDontShowAgain] = useState(false);
+
+  // דחייה אוטומטית: הערכים השמורים, וטיוטה בתוך הפופאפ (נשמרת רק באישור)
+  const [snoozeEnabled, setSnoozeEnabled] = useState(true);
+  const [snoozeMinutes, setSnoozeMinutes] = useState(DEFAULT_SNOOZE_MINUTES);
+  const [snoozeCount, setSnoozeCount] = useState(DEFAULT_SNOOZE_COUNT);
+  const [snoozeUnlimited, setSnoozeUnlimited] = useState(false);
+  const [snoozeModalVisible, setSnoozeModalVisible] = useState(false);
+  const [dSnoozeMinutes, setDSnoozeMinutes] = useState(DEFAULT_SNOOZE_MINUTES);
+  const [dSnoozeCount, setDSnoozeCount] = useState(DEFAULT_SNOOZE_COUNT);
+  const [dSnoozeUnlimited, setDSnoozeUnlimited] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
+
+  // שעון בשרשרת: כמה זמן אחרי השעון הקודם (שעות ודקות)
+  const [offH, setOffH] = useState(0);
+  const [offM, setOffM] = useState(DEFAULT_CHAIN_OFFSET_MINUTES);
+  const [offMStep, setOffMStep] = useState<5 | 1>(5);
+
+  // בכל פתיחה של המודאל כל השדות נטענים מחדש: מהשעון הקיים (עריכה), או ערכי ברירת מחדל (הוספה).
+  // בהוספה הבורר הראשי מתחיל מהשעה הנוכחית, מעוגלת כלפי מעלה לכפולה של 5 דקות.
+  // כלפי מעלה (ולא לקרוב ביותר) כדי שהשעה לא תהיה קודם לעכשיו, אחרת היא הייתה מסומנת "מחר" בחזרה לפי שעה.
+  // העדכון נעשה תוך כדי רינדור (ולא ב-useEffect) כדי שהגלגלים ייבנו מההתחלה עם הערכים הנכונים, בלי הבהוב.
+  const [prevVisible, setPrevVisible] = useState(visible);
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) {
+      const n = new Date();
+      const a = initialAlarm;
+      // מקור ההגדרות: השעון הקיים. בשעון חדש בשרשרת: השעון הראשון
+      const src = a ?? chain?.head ?? null;
+      let h = n.getHours();
+      let m = Math.ceil(n.getMinutes() / 5) * 5;
+      if (m === 60) { m = 0; h = (h + 1) % 24; }
+      if (a) { h = a.hour; m = a.minute; }
+      setHour(h);
+      setMinute(m);
+      setMinuteStep(m % 5 === 0 ? 5 : 1);
+      mainAm.set(h < 12);
+
+      // לוח השנה: התאריך של השעון, ובהוספה היום
+      const base = src?.date ? new Date(src.date.year, src.date.month - 1, src.date.day) : n;
+      setIsDateActive(!!src?.date);
+      setSelDate(base);
+      setCalMonth(base.getMonth());
+      setCalYear(base.getFullYear());
+
+      setLabel(a ? a.label : '');
+      setSelectedGroup(src ? (src.group ?? null) : defaultGroup);
+      setIsOneTime(src ? src.isOneTime : false);
+      setIsVibrate(src ? src.isVibrate : true);
+      setRingtone(src ? src.ringtone : RINGTONES[0].id);
+      setSoundEnabled(src ? src.soundEnabled !== false : true);
+      setRepeatDays(src ? src.repeatDays : [0, 1, 2, 3, 4]);
+
+      // שעון בשרשרת: ההפרש מהשעון הקודם
+      const off = a?.chainOffset ?? DEFAULT_CHAIN_OFFSET_MINUTES;
+      setOffH(Math.floor(off / 60));
+      setOffM(off % 60);
+      setOffMStep(off % 5 === 0 ? 5 : 1);
+
+      // דחייה אוטומטית: בשעון חדש מופעלת כברירת מחדל. בשעון קיים - לפי מה ששמור (אין = כבויה)
+      const sn = src ? src.snooze : { intervalMinutes: DEFAULT_SNOOZE_MINUTES, count: DEFAULT_SNOOZE_COUNT };
+      setSnoozeEnabled(!!sn);
+      setSnoozeMinutes(sn?.intervalMinutes ?? DEFAULT_SNOOZE_MINUTES);
+      setSnoozeUnlimited(!!sn && sn.count === null);
+      setSnoozeCount(sn?.count ?? DEFAULT_SNOOZE_COUNT);
+
+      // חזרה לפי שעה
+      const iv = a?.interval;
+      setIsIntervalActive(!!iv);
+      setIntStartH(h); setIntStartM(m); setIntStartMStep(m % 5 === 0 ? 5 : 1);
+      startAm.set(h < 12);
+      const endH = iv ? iv.endHour : 20;
+      const endM = iv ? iv.endMinute : 0;
+      setIntEndH(endH); setIntEndM(endM); setIntEndMStep(endM % 5 === 0 ? 5 : 1);
+      endAm.set(endH < 12);
+      const stepSec = iv ? iv.stepSeconds : 30 * 60;
+      const stepM = Math.floor((stepSec % 3600) / 60);
+      const stepS = stepSec % 60;
+      setIntStepH(Math.floor(stepSec / 3600)); setIntStepM(stepM); setIntStepMStep(stepM % 5 === 0 ? 5 : 1);
+      setIntStepS(stepS); setIntStepSStep(stepS % 5 === 0 ? 5 : 1);
+
+      // "מחר" בחזרה לפי שעה נקבע ביחס לרגע הזה. בעריכה של חזרה קיימת הטווח נמדד מההתחלה השמורה,
+      // אחרת שעון תקין שהתחלתו כבר עברה היום היה נחסם בשמירה
+      setIntervalRefMinutes(iv ? h * 60 + m : n.getHours() * 60 + n.getMinutes());
+    }
+  }
 
   // הגובה המלא של המודאל (נמדד כשהמקלדת סגורה) - כדי שהמקלדת לא תכווץ את המסך באנדרואיד
   const [modalRootHeight, setModalRootHeight] = useState(0);
@@ -221,16 +307,11 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
 
   useEffect(() => { repeatDaysRef.current = repeatDays; }, [repeatDays]);
   
-  // איפוס לוח השנה לתאריך של היום בפתיחה ראשונית בלבד
+  // איפוס המיקום של המסך והקבוצות בכל פתיחה
   useEffect(() => { 
     if (visible) { 
       panY.setValue(0); 
       setLocalGroups(globalGroups); 
-      
-      const today = new Date();
-      setSelDate(today);
-      setCalMonth(today.getMonth());
-      setCalYear(today.getFullYear());
     } else {
       setModalRootHeight(0);
     }
@@ -508,7 +589,36 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
   // אחרי שחזרה לפי שעה אושרה, שינוי השעה בבורר הראשי יכול להפוך אותה ללא תקינה, ואז אי אפשר לשמור
   const hasInvalidStart = isIntervalActive && isIntervalInvalid;
 
+  // שעון בשרשרת: השעה שלו היא השעה של השעון הקודם + ההפרש
+  const isChain = chain !== null;
+  const offsetTotal = offH * 60 + offM;
+  const chainInvalid = isChain && offsetTotal < 1;
+  const chainMinutes = chain ? (chain.previous.hour * 60 + chain.previous.minute + offsetTotal) % 1440 : 0;
+  const chainHour = Math.floor(chainMinutes / 60);
+  const chainMinute = chainMinutes % 60;
+
   const isInfiniteRecurring = repeatDays.length > 0 && !hasDeadline;
+
+  // סיכום הדחייה בכחול ליד הכותרת: "5 דק׳, 3 פעמים"
+  const snoozeCountText = snoozeUnlimited
+    ? t('snoozeCountUnlimited')
+    : snoozeCount === 1 ? t('snoozeCountOne') : t('snoozeCountMany').replace('{n}', String(snoozeCount));
+  const snoozeSummary = `${t('snoozeInterval').replace('{n}', String(snoozeMinutes))}, ${snoozeCountText}`;
+  const openSnoozeModal = () => {
+    setDSnoozeMinutes(snoozeMinutes);
+    setDSnoozeCount(snoozeCount);
+    setDSnoozeUnlimited(snoozeUnlimited);
+    setSnoozeModalVisible(true);
+  };
+  // אישור הפופאפ מדליק את הדחייה (אם עורכים אותה, כנראה רוצים אותה)
+  const confirmSnoozeModal = () => {
+    setSnoozeEnabled(true);
+    setSnoozeMinutes(dSnoozeMinutes);
+    setSnoozeCount(dSnoozeCount);
+    setSnoozeUnlimited(dSnoozeUnlimited);
+    setSnoozeModalVisible(false);
+  };
+
 
   const buildIntervalText = () => {
     const intStr = formatDuration(intervalSec);
@@ -526,22 +636,48 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
     statusText = hasInvalidStart ? t('invalidStartTime') : buildIntervalText();
   }
 
+  // שמירה: שעון מושתק מציג קודם פופאפ שמסביר מה נבחר (אלא אם ביקשו לא להציג אותו שוב, בהגדרות)
   const handleSave = () => {
-    if (hasInvalidStart) return;
+    if (!soundEnabled) {
+      const kind = isVibrate ? 'vibrateOnly' : 'silent';
+      const enabled = kind === 'vibrateOnly' ? settings.showVibrateOnlyWarning : settings.showSilentWarning;
+      if (enabled) {
+        setMuteDontShowAgain(false);
+        setMuteWarning(kind);
+        return;
+      }
+    }
+    doSave();
+  };
+  // confirm = true: ממשיכים ושומרים. false: חוזרים לעריכה
+  const closeMuteWarning = (confirm: boolean) => {
+    if (confirm && muteDontShowAgain) {
+      if (muteWarning === 'vibrateOnly') setShowVibrateOnlyWarning(false);
+      else setShowSilentWarning(false);
+    }
+    setMuteWarning(null);
+    if (confirm) doSave();
+  };
+
+  const doSave = () => {
+    if (hasInvalidStart || chainInvalid) return;
     const data: AlarmData = {
-      hour,
-      minute,
-      label: label.trim() || t('alarm'),
+      hour: isChain ? chainHour : hour,
+      minute: isChain ? chainMinute : minute,
+      // שם ריק נשמר ריק, ובכרטיס מוצג "שעון מעורר" בשפה הנוכחית
+      label: label.trim(),
       repeatDays: hasDeadline ? [] : repeatDays,
       group: selectedGroup || undefined,
       // "מחק אחרי הפעלה" רלוונטי לכל התראה שלא חוזרת כל שבוע (גם תאריך מסוים וגם חזרה לפי שעה)
       isOneTime: isInfiniteRecurring ? false : isOneTime,
+      snooze: snoozeEnabled ? { intervalMinutes: snoozeMinutes, count: snoozeUnlimited ? null : snoozeCount } : undefined,
       isVibrate,
       ringtone,
+      soundEnabled,
       date: isDateActive ? { year: selDate.getFullYear(), month: selDate.getMonth() + 1, day: selDate.getDate() } : undefined,
       interval: isIntervalActive ? { endHour: intEndH, endMinute: intEndM, stepSeconds: intervalSec } : undefined,
     };
-    onSave(data);
+    onSave(data, isChain ? offsetTotal : undefined);
     resetAndClose();
   };
 
@@ -579,7 +715,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
           <Animated.View
             style={[
               styles.modalContainer,
-              { backgroundColor: cardBg, direction: LAYOUT_DIR, transform: [{ translateY: panY }] },
+              { backgroundColor: cardBg, direction: isRTL ? 'rtl' : 'ltr', transform: [{ translateY: panY }] },
               modalRootHeight > 0 && { flex: 0, height: modalRootHeight - (Platform.OS === 'ios' ? 0 : 20) },
             ]}
           >
@@ -588,12 +724,30 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               <View style={styles.dragHandleArea}><View style={styles.dragIndicator} /></View>
               <View style={styles.header}>
                 <Pressable onPress={resetAndClose} hitSlop={15}><Text style={{ color: accentColor, fontSize: 18 }}>{t('cancel')}</Text></Pressable>
-                <Text style={[styles.headerTitle, { color: textColor }]}>{t('addAlarm')}</Text>
-                <Pressable onPress={handleSave} disabled={hasInvalidStart} hitSlop={15} style={hasInvalidStart && { opacity: 0.4 }}><Text style={{ color: accentColor, fontSize: 18, fontWeight: 'bold' }}>{t('save')}</Text></Pressable>
+                <Text style={[styles.headerTitle, { color: textColor }]}>{chain ? (initialAlarm ? t('chainTitleEdit').replace('{n}', String(chain.position)) : t('chainTitleAdd')) : (initialAlarm ? t('editAlarm') : t('addAlarm'))}</Text>
+                <Pressable onPress={handleSave} disabled={hasInvalidStart || chainInvalid} hitSlop={15} style={(hasInvalidStart || chainInvalid) && { opacity: 0.4 }}><Text style={{ color: accentColor, fontSize: 18, fontWeight: 'bold' }}>{t('save')}</Text></Pressable>
               </View>
             </View>
 
             <View style={styles.topSection}>
+              {isChain ? (
+                // שעון בשרשרת: במקום שעה - כמה זמן אחרי השעון הקודם
+                <View style={styles.pickerRow}>
+                  <View style={styles.sideSpacer} />
+                  <View style={styles.wheelsCenter}>
+                    <View style={styles.wheelWithLabel}>
+                      <Text style={styles.absLabel}>{t('hoursTitle')}</Text>
+                      <WheelPicker itemHeight={vs(40)} fontSize={vs(26)} data={OFFSET_HOURS_DATA} selectedValue={offH} onValueChange={setOffH} textColor={textColor} />
+                    </View>
+                    <Text style={[styles.colon, { color: textColor, marginTop: 16 }]}>:</Text>
+                    <View style={styles.wheelWithLabel}>
+                      <Text style={styles.absLabel}>{t('minutesTitle')}</Text>
+                      <WheelPicker key={`off-min-${offMStep}`} itemHeight={vs(40)} fontSize={vs(26)} data={offMStep === 5 ? mins5Data : mins1Data} selectedValue={offM} onValueChange={setOffM} textColor={textColor} onPressCenter={() => toggleStep(offM, offMStep, setOffMStep, setOffM)} />
+                    </View>
+                  </View>
+                  <View style={styles.sideSpacer} />
+                </View>
+              ) : (
               <View style={styles.pickerRow}>
                 <View style={styles.sideSpacer} />
                 <View style={styles.wheelsCenter}>
@@ -610,8 +764,9 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                   )}
                 </View>
               </View>
+              )}
 
-              <View style={styles.daysControlRow}>
+              <View style={[styles.daysControlRow, isChain && { opacity: 0.35 }]} pointerEvents={isChain ? 'none' : 'auto'}>
                 <Pressable style={styles.iconBtn} onPress={openDateModal} accessibilityRole="button" accessibilityLabel={t('specificDate')}>
                   <Ionicons name="calendar-outline" size={24} color={isDateActive ? accentColor : subTextColor} />
                 </Pressable>
@@ -621,7 +776,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               </View>
             </View>
 
-            <View {...daysPanResponder.panHandlers} style={[styles.daysRow, hasDeadline && { opacity: 0.3 }]}>
+            <View {...daysPanResponder.panHandlers} pointerEvents={isChain ? 'none' : 'auto'} style={[styles.daysRow, (hasDeadline || isChain) && { opacity: 0.3 }]}>
               {daysArray.map((day, index) => {
                 const isActive = repeatDays.includes(index) && !hasDeadline;
                 return (
@@ -634,6 +789,19 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
               })}
             </View>
 
+            {isChain && chain ? (
+              // שעון בשרשרת: מתי הוא יצלצל, ומה ההפרש מהשעון הראשון
+              <View style={[styles.middleFlexContainer, { flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }]}>
+                {chainInvalid ? (
+                  <Text style={{ color: softErrorColor, fontSize: 14, fontWeight: '600' }}>{t('chainOffsetInvalid')}</Text>
+                ) : (
+                  <>
+                    <Text style={{ color: textColor, fontSize: 18, fontWeight: '700' }}>{t('chainRingsAt').replace('{time}', formatClock(chainHour, chainMinute))}</Text>
+                    <Text style={{ color: subTextColor, fontSize: 13, marginTop: 2 }}>{t('chainFromFirst').replace('{d}', formatDuration((chain.previousCumulative + offsetTotal) * 60))}</Text>
+                  </>
+                )}
+              </View>
+            ) : (
             <View style={styles.middleFlexContainer}>
                <View style={styles.statusTextWrapper}>
                  {hasDeadline && (
@@ -651,31 +819,44 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                  <Text style={[styles.actionBtnSmallText, isIntervalActive && { color: '#FFF' }]}>{isIntervalActive ? t('hourlyActive') : t('hourlyRepeat')}</Text>
                </Pressable>
             </View>
+            )}
+
+            {/* שם השעון: שדה דק משלו, מעל ההגדרות */}
+            <View style={[styles.nameField, { backgroundColor: sectionBg }]}>
+              <Ionicons name="pricetag-outline" size={18} color={subTextColor} />
+              <TextInput style={[styles.nameInput, { color: textColor }]} placeholder={t('enterName')} placeholderTextColor={subTextColor} returnKeyType="done" value={label} onChangeText={setLabel} />
+            </View>
 
             <View style={[styles.bottomSection, { paddingBottom: Math.round(SCREEN_HEIGHT * (Platform.OS === 'ios' ? 0.035 : 0.022)) }]}>
               <View style={[styles.settingsBlock, { backgroundColor: sectionBg }]}>
                 <View style={[styles.optionRow, { borderBottomColor: dividerColor }]}>
-                  <Text style={{ color: textColor, fontSize: 16 }}>{t('name')}</Text>
-                  <TextInput style={[styles.inlineInput, { color: textColor }]} placeholder={t('enterName')} placeholderTextColor={subTextColor} returnKeyType="done" value={label} onChangeText={setLabel} textAlign={isRTL ? 'left' : 'right'} />
+                  <Pressable style={styles.optionMain} onPress={() => setRingtoneModalVisible(true)}>
+                    <Text style={{ color: textColor, fontSize: 16 }}>{t('ringtone')}</Text>
+                    <Text style={{ color: soundEnabled ? accentColor : colors.danger, fontSize: 16, flexShrink: 1 }} numberOfLines={1}>{soundEnabled ? ringtoneLabel(ringtone) : t('muted')}</Text>
+                  </Pressable>
+                  <CustomSwitch value={soundEnabled} onValueChange={setSoundEnabled} />
                 </View>
 
-                <Pressable style={[styles.optionRow, { borderBottomColor: dividerColor }]} onPress={() => setRingtoneModalVisible(true)}>
-                  <Text style={{ color: textColor, fontSize: 16 }}>{t('ringtone')}</Text>
-                  <View style={styles.optionRight}><Text style={{ color: textColor, fontSize: 16 }}>{ringtoneLabel(ringtone)}</Text><Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={20} color={subTextColor} /></View>
-                </Pressable>
-                
                 <View style={[styles.optionRow, { borderBottomColor: dividerColor }]}>
                   <Text style={{ color: textColor, fontSize: 16 }}>{t('vibrate')}</Text>
                   <CustomSwitch value={isVibrate} onValueChange={setIsVibrate} />
                 </View>
-                
-                <View style={[styles.optionRow, { borderBottomWidth: 0, backgroundColor: isInfiniteRecurring ? disabledBg : 'transparent' }]}>
+
+                <View style={[styles.optionRow, { borderBottomColor: dividerColor }, isChain && { opacity: 0.5 }]}>
+                  <Pressable style={styles.optionMain} onPress={openSnoozeModal} disabled={isChain}>
+                    <Text style={{ color: textColor, fontSize: 16 }}>{t('snooze')}</Text>
+                    {snoozeEnabled && <Text style={{ color: accentColor, fontSize: 16, flexShrink: 1 }} numberOfLines={1}>{snoozeSummary}</Text>}
+                  </Pressable>
+                  <CustomSwitch disabled={isChain} value={snoozeEnabled} onValueChange={setSnoozeEnabled} />
+                </View>
+
+                <View style={[styles.optionRow, { borderBottomWidth: 0, backgroundColor: isInfiniteRecurring ? disabledBg : 'transparent' }, isChain && { opacity: 0.5 }]}>
                   <Text style={{ color: textColor, fontSize: 16, opacity: isInfiniteRecurring ? 0.4 : 1 }}>{t('deleteAfterRinging')}</Text>
-                  <CustomSwitch disabled={isInfiniteRecurring} value={isInfiniteRecurring ? false : isOneTime} onValueChange={setIsOneTime} />
+                  <CustomSwitch disabled={isInfiniteRecurring || isChain} value={isInfiniteRecurring ? false : isOneTime} onValueChange={setIsOneTime} />
                 </View>
               </View>
 
-              <Pressable style={[styles.groupBtn, { backgroundColor: sectionBg }]} onPress={() => setGroupModalVisible(true)}>
+              <Pressable style={[styles.groupBtn, { backgroundColor: sectionBg }, isChain && { opacity: 0.5 }]} onPress={() => setGroupModalVisible(true)} disabled={isChain}>
                 <Ionicons name="folder-outline" size={20} color={accentColor} />
                 <Text style={{ color: accentColor, fontSize: 16, fontWeight: '600' }}>
                   {selectedGroup ? `${t('groupPrefix')}${selectedGroup}` : t('addGroup')}
@@ -684,7 +865,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
             </View>
 
             <Modal supportedOrientations={['portrait']} visible={intervalModalVisible} transparent animationType="fade" onRequestClose={cancelIntervalModal}>
-              <Pressable style={styles.popupOverlayCenter} onPress={cancelIntervalModal}>
+              <Pressable style={[styles.popupOverlayCenter, { direction: isRTL ? 'rtl' : 'ltr' }]} onPress={cancelIntervalModal}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg, paddingBottom: 25 }]} onPress={() => {}}>
                   <View style={styles.intervalHeader}>
                     <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={cancelIntervalModal}><Text style={{ color: accentColor, fontSize: 16 }}>{t('cancel')}</Text></Pressable>
@@ -764,7 +945,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
             </Modal>
 
             <Modal supportedOrientations={['portrait']} visible={dateModalVisible} transparent animationType="fade" onRequestClose={cancelDateModal}>
-              <Pressable style={styles.popupOverlayCenter} onPress={cancelDateModal}>
+              <Pressable style={[styles.popupOverlayCenter, { direction: isRTL ? 'rtl' : 'ltr' }]} onPress={cancelDateModal}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg, paddingBottom: 20 }]} onPress={() => {}}>
                   <View style={styles.intervalHeader}>
                     <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={cancelDateModal}>
@@ -772,7 +953,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
                     </Pressable>
                     <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.popupTitle, { flex: 2, textAlign: 'center', marginBottom: 0, color: textColor }]}>{t('specificDate')}</Text>
                     <View style={{flex: 1, alignItems: 'flex-end'}}>
-                      <Pressable style={styles.primaryActionBtn} onPress={() => { setIsDateActive(true); setIsIntervalActive(false); setRepeatDays([]); setDateModalVisible(false); }}>
+                      <Pressable style={styles.primaryActionBtn} onPress={() => { setIsDateActive(true); setIsIntervalActive(false); setRepeatDays([]); setIsOneTime(true); setDateModalVisible(false); }}>
                         <Text style={styles.primaryActionBtnText}>{t('confirm')}</Text>
                       </Pressable>
                     </View>
@@ -825,7 +1006,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
             </Modal>
 
             <Modal supportedOrientations={['portrait']} visible={fullDateModalVisible} transparent animationType="fade" onRequestClose={() => setFullDateModalVisible(false)}>
-              <Pressable style={styles.popupOverlayCenter} onPress={() => setFullDateModalVisible(false)}>
+              <Pressable style={[styles.popupOverlayCenter, { direction: isRTL ? 'rtl' : 'ltr' }]} onPress={() => setFullDateModalVisible(false)}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg }]} onPress={() => {}}>
                   <View style={styles.intervalHeader}>
                     <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={() => setFullDateModalVisible(false)}><Text style={{ color: accentColor, fontSize: 16 }}>{t('cancel')}</Text></Pressable>
@@ -855,7 +1036,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
             </Modal>
 
             <Modal supportedOrientations={['portrait']} visible={groupModalVisible} transparent animationType="fade" onRequestClose={() => setGroupModalVisible(false)}>
-              <Pressable style={styles.popupOverlayCenter} onPress={() => setGroupModalVisible(false)}>
+              <Pressable style={[styles.popupOverlayCenter, { direction: isRTL ? 'rtl' : 'ltr' }]} onPress={() => setGroupModalVisible(false)}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg }]} onPress={() => {}}>
                   <Text style={[styles.popupTitleCenter, { color: textColor }]}>{t('selectGroup')}</Text>
                   <ScrollView style={{ maxHeight: 200 }}>
@@ -880,7 +1061,7 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
             </Modal>
 
             <Modal supportedOrientations={['portrait']} visible={newGroupModalVisible} transparent animationType="fade" onRequestClose={closeNewGroup}>
-              <Pressable style={styles.popupOverlayCenter} onPress={closeNewGroup}>
+              <Pressable style={[styles.popupOverlayCenter, { direction: isRTL ? 'rtl' : 'ltr' }]} onPress={closeNewGroup}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg }]} onPress={() => {}}>
                   <Text style={[styles.popupTitleCenter, { color: textColor }]}>{t('newGroup')}</Text>
                   <TextInput style={[styles.newGroupInput, { color: textColor, borderColor: accentColor }]} autoFocus placeholder={t('newGroupPlaceholder')} placeholderTextColor={subTextColor} value={newGroupName} onChangeText={setNewGroupName} textAlign={isRTL ? 'left' : 'right'} />
@@ -900,17 +1081,84 @@ export default function AddAlarmModal({ visible, onClose, onSave, globalGroups }
             </Modal>
 
             <Modal supportedOrientations={['portrait']} visible={ringtoneModalVisible} transparent animationType="fade" onRequestClose={() => setRingtoneModalVisible(false)}>
-              <Pressable style={styles.popupOverlayCenter} onPress={() => setRingtoneModalVisible(false)}>
+              <Pressable style={[styles.popupOverlayCenter, { direction: isRTL ? 'rtl' : 'ltr' }]} onPress={() => setRingtoneModalVisible(false)}>
                 <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg }]} onPress={() => {}}>
                   <Text style={[styles.popupTitleCenter, { color: textColor }]}>{t('selectRingtone')}</Text>
                   <ScrollView style={{ maxHeight: 250 }}>
                     {RINGTONES.map((r, idx) => (
-                      <Pressable key={r.id} style={[styles.popupOption, idx === RINGTONES.length - 1 ? { borderBottomWidth: 0 } : {}, { borderBottomColor: dividerColor }]} onPress={() => { setRingtone(r.id); setRingtoneModalVisible(false); }}>
+                      <Pressable key={r.id} style={[styles.popupOption, idx === RINGTONES.length - 1 ? { borderBottomWidth: 0 } : {}, { borderBottomColor: dividerColor }]} onPress={() => { setRingtone(r.id); setSoundEnabled(true); setRingtoneModalVisible(false); }}>
                         <Text style={{ color: r.id === ringtone ? accentColor : textColor, fontSize: 16, fontWeight: r.id === ringtone ? 'bold' : 'normal' }}>{t(r.labelKey)}</Text>
                         {ringtone === r.id && <Ionicons name="checkmark" size={24} color={accentColor} />}
                       </Pressable>
                     ))}
                   </ScrollView>
+                </Pressable>
+              </Pressable>
+            </Modal>
+
+            <Modal supportedOrientations={['portrait']} visible={muteWarning !== null} transparent animationType="fade" onRequestClose={() => closeMuteWarning(false)}>
+              <Pressable style={[styles.popupOverlayCenter, { direction: isRTL ? 'rtl' : 'ltr' }]} onPress={() => closeMuteWarning(false)}>
+                <Pressable style={[styles.muteCard, { backgroundColor: sectionBg }]} onPress={() => {}}>
+                  <Text style={styles.muteEmoji}>{muteWarning === 'silent' ? '😴' : '📳'}</Text>
+                  <Text style={[styles.muteTitle, { color: textColor }]}>{t('muteWarningTitle')}</Text>
+                  <Text style={[styles.muteBody, { color: subTextColor }]}>{muteWarning === 'silent' ? t('muteWarningAllOff') : t('muteWarningSoundOff')}</Text>
+                  <Pressable style={styles.muteCheckRow} onPress={() => setMuteDontShowAgain(v => !v)} accessibilityRole="checkbox" accessibilityState={{ checked: muteDontShowAgain }}>
+                    <Ionicons name={muteDontShowAgain ? 'checkbox' : 'square-outline'} size={22} color={muteDontShowAgain ? accentColor : subTextColor} />
+                    <Text style={{ color: textColor, fontSize: 15 }}>{t('dontShowAgain')}</Text>
+                  </Pressable>
+                  <Pressable style={[styles.primaryActionBtn, styles.muteBtn]} onPress={() => closeMuteWarning(true)}>
+                    <Text style={styles.primaryActionBtnText}>{t('gotIt')}</Text>
+                  </Pressable>
+                  <Pressable onPress={() => closeMuteWarning(false)} hitSlop={8} style={{ marginTop: 14 }}>
+                    <Text style={{ color: subTextColor, fontSize: 14 }}>{t('backToEdit')}</Text>
+                  </Pressable>
+                </Pressable>
+              </Pressable>
+            </Modal>
+
+            <Modal supportedOrientations={['portrait']} visible={snoozeModalVisible} transparent animationType="fade" onRequestClose={() => setSnoozeModalVisible(false)}>
+              <Pressable style={[styles.popupOverlayCenter, { direction: isRTL ? 'rtl' : 'ltr' }]} onPress={() => setSnoozeModalVisible(false)}>
+                <Pressable style={[styles.popupContentCenter, { backgroundColor: sectionBg, paddingBottom: 20 }]} onPress={() => {}}>
+                  <View style={styles.intervalHeader}>
+                    <Pressable style={{flex: 1, alignItems: 'flex-start'}} onPress={() => setSnoozeModalVisible(false)}><Text style={{ color: accentColor, fontSize: 16 }}>{t('cancel')}</Text></Pressable>
+                    <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.popupTitle, { flex: 2, textAlign: 'center', marginBottom: 0, color: textColor }]}>{t('snooze')}</Text>
+                    <View style={{flex: 1, alignItems: 'flex-end'}}>
+                      <Pressable style={styles.primaryActionBtn} onPress={confirmSnoozeModal}>
+                        <Text style={styles.primaryActionBtnText}>{t('confirm')}</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  <View style={styles.snoozeBoxes}>
+                    {/* כל כמה זמן */}
+                    <View style={[styles.snoozeBox, { borderColor: dividerColor }]}>
+                      <Text style={[styles.snoozeBoxTitle, { color: textColor }]}>{t('interval')}</Text>
+                      <View style={styles.wheelWithLabel}>
+                        <Text style={styles.absLabel}>{t('minutesTitle')}</Text>
+                        <WheelPicker containerWidth={80} itemHeight={vs(38)} fontSize={vs(22)} data={SNOOZE_MINUTES_DATA} selectedValue={dSnoozeMinutes} onValueChange={setDSnoozeMinutes} textColor={textColor} />
+                      </View>
+                      <View style={styles.unlimitedRowSpacer} />
+                    </View>
+
+                    {/* כמה פעמים: המתג "ללא הגבלה" נמצא בתוך אותו קוביה, מתחת לגלגל */}
+                    <View style={[styles.snoozeBox, { borderColor: dividerColor }]}>
+                      <Text style={[styles.snoozeBoxTitle, { color: textColor }]} numberOfLines={1} adjustsFontSizeToFit>{t('snoozeTimes')}</Text>
+                      <View style={styles.wheelWithLabel}>
+                        <Text style={styles.absLabel}>{t('snoozeTimesUnit')}</Text>
+                        {dSnoozeUnlimited ? (
+                          <View style={{ width: 80, height: vs(38) * 3, justifyContent: 'center', alignItems: 'center' }}>
+                            <Text style={{ color: accentColor, fontSize: vs(40), fontWeight: 'bold' }}>∞</Text>
+                          </View>
+                        ) : (
+                          <WheelPicker containerWidth={80} itemHeight={vs(38)} fontSize={vs(22)} data={SNOOZE_COUNT_DATA} selectedValue={dSnoozeCount} onValueChange={setDSnoozeCount} textColor={textColor} />
+                        )}
+                      </View>
+                      <View style={styles.unlimitedRow}>
+                        <Text style={{ color: textColor, fontSize: 13, flexShrink: 1 }} numberOfLines={1} adjustsFontSizeToFit>{t('snoozeUnlimited')}</Text>
+                        <CustomSwitch value={dSnoozeUnlimited} onValueChange={setDSnoozeUnlimited} />
+                      </View>
+                    </View>
+                  </View>
                 </Pressable>
               </Pressable>
             </Modal>
@@ -946,7 +1194,8 @@ const styles = StyleSheet.create({
   amPmTextInactive: { color: '#8E8E93' },
 
   daysControlRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, marginBottom: '1.5%' },
-  iconBtn: { padding: 4 },
+  // רוחב זהה לתא של יום בשורת הימים, כדי שהאייקון יהיה בדיוק מעל יום ראשון
+  iconBtn: { width: '14.2857%', alignItems: 'center', paddingVertical: 4 },
   actionBtnDaily: { paddingVertical: 5, paddingHorizontal: 12, backgroundColor: '#007AFF15', borderColor: '#007AFF40', borderWidth: 1, borderRadius: 16 },
   actionBtnText: { color: '#007AFF', fontSize: 13, fontWeight: 'bold' },
 
@@ -967,10 +1216,24 @@ const styles = StyleSheet.create({
   
   optionRow: { flex: 1, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 18, borderBottomWidth: 0.5 },
   optionRight: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  inlineInput: { flex: 1, fontSize: 16, paddingHorizontal: 10, height: '100%' },
+  nameField: { marginHorizontal: 16, marginBottom: vs(10), borderRadius: 12, height: vs(42), flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 10 },
+  nameInput: { flex: 1, fontSize: 16, paddingVertical: 0, height: '100%' },
+  // שורת הגדרה עם כותרת (ערך בכחול לידה) ומתג: לחיצה על הכותרת פותחת פופאפ, והמתג נמצא בשורה עצמה
+  optionMain: { flex: 1, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 10, marginEnd: 10 },
+  snoozeBoxes: { flexDirection: 'row', direction: 'ltr', gap: 12, alignItems: 'stretch' },
+  snoozeBox: { flex: 1, borderWidth: 1, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'space-between' },
+  snoozeBoxTitle: { fontSize: 14, fontWeight: '600', marginBottom: 6 },
+  unlimitedRowSpacer: { height: 34 },
+  muteCard: { width: '84%', maxWidth: 360, borderRadius: 24, paddingVertical: 24, paddingHorizontal: 22, alignItems: 'center' },
+  muteEmoji: { fontSize: 48, marginBottom: 8 },
+  muteTitle: { fontSize: 19, fontWeight: '700', marginBottom: 8, textAlign: 'center' },
+  muteBody: { fontSize: 15, lineHeight: 21, textAlign: 'center', marginBottom: 18 },
+  muteCheckRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 18 },
+  muteBtn: { alignSelf: 'stretch', alignItems: 'center', paddingVertical: 12 },
+  unlimitedRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8, maxWidth: '100%' },
   groupBtn: { marginHorizontal: 16, borderRadius: 14, height: vs(60), flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8 },
 
-  popupOverlayCenter: { flex: 1, direction: LAYOUT_DIR, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 20 },
+  popupOverlayCenter: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 20 },
   popupContentCenter: { width: '100%', maxWidth: 420, borderRadius: 16, padding: 20, elevation: 5, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 4 },
   
   primaryActionBtn: { backgroundColor: '#007AFF', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8 },

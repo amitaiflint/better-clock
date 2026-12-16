@@ -7,6 +7,10 @@ export interface AppColors {
   sheet: string;           // רקע מסך הוספת התראה
   surface: string;         // כרטיסים, בלוקים ופופאפים
   surfaceDisabled: string; // רקע של שורה לא פעילה
+  sheetSurface: string;    // רקע ההגדרות והפופאפים בתוך מסך הוספת התראה (בהיר יותר מהרקע שלו, כדי שיהיה הבדל גם ב-dark)
+  sheetDivider: string;    // קווים מפרידים על sheetSurface
+  selectedBg: string;      // רקע כרטיס שעון שנבחר (בלחיצה ארוכה): אפור-שחור
+  selectedBorder: string;  // מסגרת כרטיס שנבחר
   text: string;
   textSecondary: string;
   divider: string;
@@ -27,6 +31,10 @@ const lightColors: AppColors = {
   sheet: '#F2F2F7',
   surface: '#FFFFFF',
   surfaceDisabled: '#E8E8ED',
+  sheetSurface: '#FFFFFF',
+  sheetDivider: '#E5E5EA',
+  selectedBg: '#DCDCE0',
+  selectedBorder: '#5A5A5F',
   text: '#000000',
   textSecondary: '#8E8E93',
   divider: '#E5E5EA',
@@ -47,6 +55,10 @@ const darkColors: AppColors = {
   sheet: '#121212',
   surface: '#1C1C1E',
   surfaceDisabled: '#151517',
+  sheetSurface: '#2C2C2E',
+  sheetDivider: '#48484A',
+  selectedBg: '#2E2E31',
+  selectedBorder: '#A1A1A6',
   text: '#FFFFFF',
   textSecondary: '#8E8E93',
   divider: '#333333',

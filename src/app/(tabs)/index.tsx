@@ -1,114 +1,73 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, FlatList, Switch, Pressable } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import AddAlarmModal from '../../components/alarm/AddAlarmModal';
-import { t, tArray, isRTL } from '../../constants/translations';
-import { useAppTheme } from '../../constants/appTheme';
-import { Alarm, AlarmData, formatAlarmTime } from '../../utils/alarmFormat';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BackHandler, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import AlarmListScreen from '../../components/alarm/AlarmListScreen';
+import GroupChips from '../../components/alarm/GroupChips';
+import GroupOverlay from '../../components/alarm/GroupOverlay';
+import NextAlarmInfo from '../../components/alarm/NextAlarmInfo';
+import { t, useLanguage } from '../../constants/translations';
+import { Alarm } from '../../utils/alarmFormat';
+import { useAlarmStore, buildEntries, sortEntries, refreshExpired, toggleGroup } from '../../store/alarmStore';
 
 export type { Alarm };
 
-// אותיות הימים לפי שפת האפליקציה
-const DAYS = tArray('days');
-
+// הטקסטים נבנים מחדש כשמחליפים שפה בהגדרות
 export default function AlarmScreen() {
-  const { colors } = useAppTheme();
-  const bgColor = colors.background;
-  const cardBg = colors.surface;
-  const textColor = colors.text;
-  const subTextColor = colors.textSecondary;
-  const accentColor = colors.accent;
+  const lang = useLanguage();
+  return <AlarmScreenContent key={lang} />;
+}
 
-  const [alarms, setAlarms] = useState<Alarm[]>([]);
-  // הקבוצות הראשוניות בשפת האפליקציה
-  const [groups, setGroups] = useState<string[]>(() => tArray('defaultGroups'));
-  const [isModalVisible, setIsModalVisible] = useState(false);
+function AlarmScreenContent() {
+  const { alarms, groups } = useAlarmStore();
+  // הקבוצה הפתוחה (מסך הקבוצה הוא שכבה מעל המסך הזה)
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
 
-  const toggleAlarm = (id: string) => {
-    setAlarms(prev => prev.map(a => a.id === id ? { ...a, isEnabled: !a.isEnabled } : a));
-  };
+  // תאריכים שעברו מתעדכנים בכל פעם שחוזרים למסך
+  useFocusEffect(useCallback(() => { refreshExpired(); }, []));
 
-  const deleteAlarm = (id: string) => {
-    setAlarms(prev => prev.filter(a => a.id !== id));
-  };
+  // כפתור החזרה של אנדרואיד סוגר קודם את מסך הקבוצה
+  useEffect(() => {
+    if (openGroup === null) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setOpenGroup(null); return true; });
+    return () => sub.remove();
+  }, [openGroup]);
 
-  const handleSaveAlarm = (alarmData: AlarmData) => {
-    setAlarms(prev => [...prev, { id: Date.now().toString(), isEnabled: true, ...alarmData }]);
-
-    const group = alarmData.group;
-    if (group) {
-      setGroups(prev => (prev.includes(group) ? prev : [...prev, group]));
+  const { ungrouped, onCounts, offCounts, isOn, total } = useMemo(() => {
+    const onCounts: Record<string, number> = {};
+    const offCounts: Record<string, number> = {};
+    for (const a of alarms) {
+      if (!a.group) continue;
+      const target = a.isEnabled ? onCounts : offCounts;
+      target[a.group] = (target[a.group] ?? 0) + 1;
     }
-  };
+    // קבוצה דולקת אם יש בה שעון דלוק; אם כל השעונים כבויים (גם ידנית) היא כבויה
+    const isOn: Record<string, boolean> = {};
+    for (const g of groups) isOn[g] = (onCounts[g] ?? 0) > 0;
+    return { ungrouped: sortEntries(buildEntries(alarms).filter(e => !e.alarm.group)), onCounts, offCounts, isOn, total: alarms.length };
+  }, [alarms, groups]);
 
   return (
-    <View style={[styles.container, { backgroundColor: bgColor, direction: isRTL ? 'rtl' : 'ltr' }]}>
-      <FlatList
-        data={alarms}
-        keyExtractor={item => item.id}
-        contentContainerStyle={{ paddingBottom: 100 }}
-        renderItem={({ item }) => (
-          <View style={[styles.alarmCard, { backgroundColor: cardBg }]}>
-            <View style={styles.alarmHeader}>
-              <View style={styles.timeRow}>
-                {/* הטקסט מתכווץ כדי שלא ידחוף את המתג מחוץ למסך במסכים צרים (למשל תאריך מלא או טווח של חזרה לפי שעה) */}
-                <Text
-                  style={[styles.timeText, { color: item.isEnabled ? textColor : subTextColor }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.5}
-                >
-                  {formatAlarmTime(item)}
-                </Text>
-                {item.group && (
-                  <View style={styles.groupBadge}>
-                    <Text style={styles.groupText} numberOfLines={1}>{item.group}</Text>
-                  </View>
-                )}
-              </View>
-              <Switch
-                value={item.isEnabled}
-                onValueChange={() => toggleAlarm(item.id)}
-                trackColor={{ false: colors.switchOff, true: accentColor }}
-              />
-            </View>
-            <View style={styles.alarmDetails}>
-              <Text style={{ fontSize: 16, color: textColor }}>{item.label}</Text>
-              <Text style={{ fontSize: 13, color: subTextColor, marginTop: 4 }}>
-                {item.isOneTime ? t('deleteAfterRinging') : item.repeatDays.map(d => DAYS[d]).join(' \u2022 ')}
-              </Text>
-            </View>
-            <Pressable onPress={() => deleteAlarm(item.id)} style={styles.deleteBtn} hitSlop={12} accessibilityRole="button" accessibilityLabel={t('delete')}>
-              <Ionicons name="trash-outline" size={18} color={colors.danger} />
-            </Pressable>
-          </View>
-        )}
+    <View style={{ flex: 1 }}>
+      <AlarmListScreen
+        entries={ungrouped}
+        onGroupSaved={setOpenGroup}
+        header={
+          <>
+            <NextAlarmInfo />
+            <GroupChips
+              groups={groups}
+              onCounts={onCounts}
+              offCounts={offCounts}
+              isOn={isOn}
+              onToggleGroup={toggleGroup}
+              onPressGroup={setOpenGroup}
+            />
+          </>
+        }
+        emptyTitle={total === 0 ? t('noAlarms') : undefined}
+        emptyHint={total === 0 ? t('noAlarmsHint') : undefined}
       />
-
-      <Pressable style={[styles.fab, { backgroundColor: accentColor }]} onPress={() => setIsModalVisible(true)} accessibilityRole="button" accessibilityLabel={t('addAlarm')}>
-        <Ionicons name="add" size={32} color="#FFF" />
-      </Pressable>
-
-      <AddAlarmModal
-        visible={isModalVisible}
-        onClose={() => setIsModalVisible(false)}
-        onSave={handleSaveAlarm}
-        globalGroups={groups}
-      />
+      <GroupOverlay group={openGroup} onClose={() => setOpenGroup(null)} onGroupSaved={setOpenGroup} />
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 16, paddingTop: 10 },
-  alarmCard: { borderRadius: 16, padding: 16, marginBottom: 12, position: 'relative' },
-  alarmHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  timeRow: { flex: 1, flexDirection: 'row', alignItems: 'center', marginEnd: 12 },
-  timeText: { fontSize: 38, fontWeight: 'bold', flexShrink: 1 },
-  groupBadge: { backgroundColor: '#007AFF22', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, marginStart: 10, maxWidth: 110, flexShrink: 0 },
-  groupText: { color: '#007AFF', fontSize: 12, fontWeight: '600' },
-  alarmDetails: { marginTop: 8 },
-  // מיקום לוגי (start / end): בעברית הכפתורים עוברים לצד השני
-  deleteBtn: { position: 'absolute', bottom: 12, start: 16, padding: 4 },
-  fab: { position: 'absolute', bottom: 24, end: 24, width: 60, height: 60, borderRadius: 30, justifyContent: 'center', alignItems: 'center', elevation: 5 },
-});

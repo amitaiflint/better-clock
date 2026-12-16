@@ -9,12 +9,11 @@ interface CustomSwitchProps {
   disabled?: boolean;
 }
 
-// מיקום הכפתור העגול (מהקצה השמאלי של המסילה). בעברית המתג מתהפך: "פעיל" = שמאל
-const OFF_X = isRTL ? 25 : 2;
-const ON_X = isRTL ? 2 : 25;
-
 export default function CustomSwitch({ value, onValueChange, disabled }: CustomSwitchProps) {
   const { colors } = useAppTheme();
+  // מיקום הכפתור העגול (מהקצה השמאלי של המסילה). בעברית המתג מתהפך: "פעיל" = שמאל
+  const OFF_X = isRTL ? 25 : 2;
+  const ON_X = isRTL ? 2 : 25;
   const translateX = useRef(new Animated.Value(value ? ON_X : OFF_X)).current;
 
   useEffect(() => {

@@ -1,11 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Tabs, useRouter } from 'expo-router';
+import { Tabs } from 'expo-router';
 import { Pressable } from 'react-native';
-import { t } from '../../constants/translations';
+import { t, useLanguage } from '../../constants/translations';
 import { useAppTheme } from '../../constants/appTheme';
+import { openSettings } from '../../store/settingsOverlayStore';
 
+// הכותרות של הטאבים נבנות מחדש כשמחליפים שפה בהגדרות
 export default function TabsLayout() {
-  const router = useRouter();
+  const lang = useLanguage();
+  return <TabsLayoutContent key={lang} />;
+}
+
+function TabsLayoutContent() {
   const { colors } = useAppTheme();
   const backgroundColor = colors.chrome;
   const textColor = colors.text;
@@ -13,6 +19,8 @@ export default function TabsLayout() {
   return (
     <Tabs screenOptions={{
       headerShown: true,
+      // רקע של הטאבים עצמם (בלי זה מוצג רקע לבן לרגע בחזרה ממסך אחר)
+      sceneStyle: { backgroundColor: colors.background },
       
       // עיצוב תפריט הטאבים למטה
       tabBarStyle: {
@@ -31,7 +39,7 @@ export default function TabsLayout() {
       headerTintColor: textColor, // צבע הטקסט של הכותרת
       
       headerRight: () => (
-        <Pressable onPress={() => router.push('/settings')} style={{ marginHorizontal: 15 }} hitSlop={12} accessibilityRole="button" accessibilityLabel="Settings">
+        <Pressable onPress={openSettings} style={{ marginHorizontal: 15 }} hitSlop={12} accessibilityRole="button" accessibilityLabel="Settings">
           <Ionicons name="settings-outline" size={24} color={textColor} />
         </Pressable>
       )

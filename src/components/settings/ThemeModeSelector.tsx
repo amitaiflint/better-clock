@@ -1,10 +1,10 @@
-import React from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { t, isRTL } from '../../constants/translations';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ThemeMode, setThemeMode, useAppTheme } from '../../constants/appTheme';
+import { isRTL, t } from '../../constants/translations';
 
-const OPTIONS: { mode: ThemeMode; labelKey: 'themeSystem' | 'themeLight' | 'themeDark' }[] = [
+const OPTIONS: { mode: ThemeMode;labelKey: 'themeSystem' | 'themeLight' | 'themeDark';
+                 icon: 'phone-portrait-outline' | 'sunny-outline' | 'moon-outline' }[] = [
   { mode: 'system', labelKey: 'themeSystem', icon: 'phone-portrait-outline'},
   { mode: 'light', labelKey: 'themeLight', icon: 'sunny-outline' },
   { mode: 'dark', labelKey: 'themeDark' , icon: 'moon-outline'},

@@ -38,6 +38,8 @@ yarn-error.*
 
 example
 
+/.vscode/tasks.json
+
 # generated native folders
 /ios
 /android
